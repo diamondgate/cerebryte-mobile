@@ -1,5 +1,35 @@
 # cerebryte-mobile
+
 Mobile app for remote management of Cerebryte fleets — status, logs, job submission, and alerts, direct or via cerebryte-neuron
+
+## Layout
+
+npm workspaces:
+
+- `packages/core`: pure TypeScript shared by both platforms. It imports nothing from React Native or Expo.
+- `apps/mobile`: the Expo (React Native) app for iOS and Android. So far it has one placeholder screen.
+- `spec/engine`: protocol test vectors vendored from the engine at a pinned commit; see [spec/engine/README.md](spec/engine/README.md).
+
+## Development
+
+Needs Node.js 24 or later. From the repository root:
+
+```sh
+npm ci
+```
+
+| Command                     | What it does                                |
+| --------------------------- | ------------------------------------------- |
+| `npm run typecheck`         | Type-checks every workspace                 |
+| `npm run lint`              | Runs ESLint                                 |
+| `npm run format:check`      | Checks formatting with Prettier             |
+| `npm run format`            | Rewrites files with Prettier                |
+| `npm test`                  | Runs the unit tests with Vitest             |
+| `npm run check:engine-spec` | Checks spec/engine against its pin, offline |
+
+In `apps/mobile`, `npm start` starts the Expo development server and `npm run export` bundles the app for iOS and Android without any credentials.
+
+The `ci` GitHub Actions workflow runs all of these checks, plus the export and the engine spec's provenance check (its files match the engine repo at the pinned commit, which is on the engine's `main`), on every pull request and push to `main`. It only checks: it holds no secrets and never deploys, signs or publishes.
 
 ## Contributing
 

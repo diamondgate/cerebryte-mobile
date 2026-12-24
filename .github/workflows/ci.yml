@@ -1,0 +1,94 @@
+name: ci
+
+# Check-only: no secrets, no deploy, build-service, store or signing steps.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  # One group per PR, superseded PR runs cancelled; every main commit gets its own run.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  checks:
+    name: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      # The job always runs and reports, so it can be a required check. A pull
+      # request that changes only Markdown outside spec/engine skips the code
+      # checks; formatting, which covers Markdown, always runs. Anything under
+      # spec/engine counts as code: the pin check looks at every file there.
+      - name: Decide whether code changed
+        id: scope
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # HEAD is the PR merge commit and HEAD^1 its base. --no-renames lists a
+          # rename's old path too, so code renamed to .md still counts as code. A git
+          # error fails the step instead of skipping the checks.
+          changed=$(git diff --name-only --no-renames HEAD^1 HEAD)
+          if [ -z "$changed" ] || grep -qvE '\.md$' <<< "$changed" || grep -q '^spec/engine/' <<< "$changed"; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=false" >> "$GITHUB_OUTPUT"
+            echo "Only Markdown outside spec/engine changed; skipping typecheck, lint, tests, the engine spec and the export." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install
+        run: .github/scripts/npm-retry.sh ci
+
+      - name: Verify registry signatures
+        run: .github/scripts/npm-retry.sh audit signatures
+
+      - name: Format
+        run: npm run format:check
+
+      - name: Typecheck
+        if: steps.scope.outputs.code == 'true'
+        run: npm run typecheck
+
+      - name: Lint
+        if: steps.scope.outputs.code == 'true'
+        run: npm run lint
+
+      - name: Test
+        if: steps.scope.outputs.code == 'true'
+        run: npm test
+
+      - name: Engine spec pin intact
+        if: steps.scope.outputs.code == 'true'
+        run: npm run check:engine-spec
+
+      # The job's read-only token only raises the API rate limit for the check that the pinned
+      # commit is on the engine's main branch.
+      - name: Engine spec matches the engine repo
+        if: steps.scope.outputs.code == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/sync-engine-spec.mjs --verify
+
+      # Bundles the app for iOS and Android with no credentials and no account.
+      - name: App bundles
+        if: steps.scope.outputs.code == 'true'
+        env:
+          EXPO_NO_TELEMETRY: "1"
+        run: npm run export -w @cerebryte-mobile/mobile

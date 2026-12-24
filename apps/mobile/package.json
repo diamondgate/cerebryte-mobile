@@ -1,0 +1,27 @@
+{
+  "name": "@cerebryte-mobile/mobile",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "main": "expo-router/entry",
+  "scripts": {
+    "start": "expo start",
+    "typecheck": "tsc -p tsconfig.json",
+    "export": "expo export --platform ios --platform android"
+  },
+  "dependencies": {
+    "@cerebryte-mobile/core": "*",
+    "expo": "~58.1.5",
+    "expo-constants": "~58.0.16",
+    "expo-linking": "~58.0.18",
+    "expo-router": "~58.1.2",
+    "expo-status-bar": "~58.0.6",
+    "react": "19.3.0",
+    "react-native": "0.88.2",
+    "react-native-safe-area-context": "~5.11.1",
+    "react-native-screens": "~4.31.0"
+  },
+  "devDependencies": {
+    "@types/react": "~19.3.0"
+  }
+}
