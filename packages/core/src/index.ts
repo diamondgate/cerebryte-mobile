@@ -24,6 +24,12 @@ export type {
   SignedObjectRejectionReason,
   SignerReference,
 } from './protocol/signed-object';
+export { signSignedObject } from './protocol/signed-object-signer';
+export type {
+  SignedObjectDraft,
+  SignedObjectKeys,
+  SignerCrypto,
+} from './protocol/signed-object-signer';
 export { SignedObjectVerifier, SignerDirectory } from './protocol/signed-object-verifier';
 export type {
   CheckedObject,
