@@ -1,5 +1,31 @@
 # cerebryte-mobile
+
 Mobile app for remote management of Cerebryte fleets — status, logs, job submission, and alerts, direct or via cerebryte-neuron
+
+## Layout
+
+npm workspaces:
+
+- `packages/core`: pure TypeScript shared by both platforms. It imports nothing from React Native or Expo.
+- `apps/mobile`: the Expo (React Native) app for iOS and Android. It is not set up yet.
+
+## Development
+
+Needs Node.js 24 or later. From the repository root:
+
+```sh
+npm ci
+```
+
+| Command                | What it does                    |
+| ---------------------- | ------------------------------- |
+| `npm run typecheck`    | Type-checks every workspace     |
+| `npm run lint`         | Runs ESLint                     |
+| `npm run format:check` | Checks formatting with Prettier |
+| `npm run format`       | Rewrites files with Prettier    |
+| `npm test`             | Runs the unit tests with Vitest |
+
+In `apps/mobile`, `npm start` starts the Expo development server and `npm run export` bundles the app for iOS and Android without any credentials.
 
 ## Contributing
 
