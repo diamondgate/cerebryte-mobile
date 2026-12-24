@@ -112,10 +112,12 @@ export interface SignerDirectoryInit {
 
 /**
  * The keys a verifier checks signatures with, normally from its current roster. Copied on
- * construction and immutable after it. Holds no public key twice (including an identity's presence
- * key equal to its identity key), so each signature label selects exactly one key. Every key must be
- * shaped as a composite public key: 2017 bytes with the point's 0x04 where it belongs. One that has
- * the shape but fails the provider's checkPublicKey is caught when a signature selects it.
+ * construction and immutable after it: the instance and its stored entries are frozen, and `entry`
+ * hands out copies, key bytes included, so nothing a caller does to one changes the directory.
+ * Holds no public key twice (including an identity's presence key equal to its identity key), so
+ * each signature label selects exactly one key. Every key must be shaped as a composite public key:
+ * 2017 bytes with the point's 0x04 where it belongs. One that has the shape but fails the
+ * provider's checkPublicKey is caught when a signature selects it.
  */
 export class SignerDirectory {
   readonly rosterVersion: bigint;
@@ -146,12 +148,12 @@ export class SignerDirectory {
       const { identityPublicKey, presencePublicKey, expiresAt } = entry;
       if (expiresAt !== undefined)
         bigIntIn(expiresAt, INT64_MIN, INT64_MAX, 'signer directory: expiry');
-      return {
+      return Object.freeze({
         active: entry.active === true,
         ...(expiresAt !== undefined && { expiresAt }),
         ...(identityPublicKey && { identityPublicKey: distinct(identityPublicKey) }),
         ...(presencePublicKey && { presencePublicKey: distinct(presencePublicKey) }),
-      };
+      });
     };
     for (const [id, entry] of init.signers) {
       if (!isTokenString(id)) throw new Error('signer directory: an id is not a token');
@@ -159,19 +161,30 @@ export class SignerDirectory {
       this.#signers.set(id, copy(entry));
     }
     this.#developmentKey = init.developmentKey && copy(init.developmentKey);
+    Object.freeze(this);
   }
 
-  /** Session certificates are reserved and never resolve. */
+  /** A copy of the reference's entry. Session certificates are reserved and never resolve. */
   entry(reference: SignerReference): SignerDirectoryEntry | undefined {
     switch (reference.kind) {
       case 'roster-key':
-        return this.#signers.get(reference.id);
+        return copyEntry(this.#signers.get(reference.id));
       case 'development-key':
-        return this.#developmentKey;
+        return copyEntry(this.#developmentKey);
       case 'session-certificate':
         return undefined;
     }
   }
+}
+
+function copyEntry(entry: SignerDirectoryEntry | undefined): SignerDirectoryEntry | undefined {
+  if (!entry) return undefined;
+  const { identityPublicKey, presencePublicKey } = entry;
+  return {
+    ...entry,
+    ...(identityPublicKey && { identityPublicKey: new Uint8Array(identityPublicKey) }),
+    ...(presencePublicKey && { presencePublicKey: new Uint8Array(presencePublicKey) }),
+  };
 }
 
 export interface CheckOptions {
@@ -407,10 +420,11 @@ export class SignedObjectVerifier {
     message: Uint8Array,
     context: Uint8Array,
   ): Promise<boolean> {
-    if ((await this.#crypto.checkPublicKey(key)) !== true) {
+    // Each call gets its own copy of the key, so nothing the provider does reaches the directory.
+    if ((await this.#crypto.checkPublicKey(new Uint8Array(key))) !== true) {
       throw new RangeError('signer directory: a public key fails the composite key check');
     }
-    return (await this.#crypto.verify(key, signature, message, context)) === true;
+    return (await this.#crypto.verify(new Uint8Array(key), signature, message, context)) === true;
   }
 }
 

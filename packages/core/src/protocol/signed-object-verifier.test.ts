@@ -25,6 +25,7 @@ import {
 } from '../../test/signed-object.fixtures';
 import {
   type SignedObjectRejectionReason,
+  type SignerReference,
   contentHash,
   SignedObjectRejection,
   signedObjectRejectionReasons,
@@ -757,5 +758,90 @@ describe('SignedObjectVerifier and its crypto provider', () => {
     const crypto = provider({ sha256: async () => new Uint8Array(32) });
     const { verify } = await setup({ crypto });
     expect(await outcome(verify(await sign()))).toBe('body_digest_mismatch');
+  });
+});
+
+// A directory decides whose signatures count, so nothing a caller holds may change it once built.
+describe('SignerDirectory immutability', () => {
+  const aliceReference: SignerReference = { kind: 'roster-key', id: 'alice' };
+
+  it('hands out copies from entry(), so changing one leaves a suspended signer suspended', async () => {
+    const k = await keys;
+    const { verify, checkOptions } = await setup({
+      directory: {
+        signers: [
+          ['alice', { identityPublicKey: k.alice.publicKey, active: false, expiresAt: NOW }],
+        ],
+      },
+    });
+    const entry = checkOptions.signers.entry(aliceReference) as {
+      active: boolean;
+      expiresAt?: bigint;
+      identityPublicKey?: Uint8Array;
+    };
+    entry.active = true;
+    entry.expiresAt = INT64_MAX;
+    expect(await outcome(verify(await sign()))).toBe('signer_not_active');
+    expect(checkOptions.signers.entry(aliceReference)).toStrictEqual({
+      identityPublicKey: k.alice.publicKey,
+      active: false,
+      expiresAt: NOW,
+    });
+  });
+
+  it("hands out copies of the key bytes, so neither changing nor replacing them swaps alice's key", async () => {
+    const k = await keys;
+    const { verify, checkOptions } = await setup();
+    const entry = checkOptions.signers.entry(aliceReference) as { identityPublicKey?: Uint8Array };
+    entry.identityPublicKey?.set(k.bob.publicKey);
+    expect(await outcome(verify(await sign()))).toBe('accepted');
+    entry.identityPublicKey = k.bob.publicKey;
+    expect(await outcome(verify(await sign()))).toBe('accepted');
+    expect(await outcome(verify(await sign({}, [k.bob])))).toBe('invalid_signature');
+    expect(checkOptions.signers.entry(aliceReference)?.identityPublicKey).toStrictEqual(
+      k.alice.publicKey,
+    );
+  });
+
+  it('is frozen, so its roster version and development mark cannot be reassigned', async () => {
+    const { checkOptions } = await setup();
+    const directory = checkOptions.signers as {
+      rosterVersion: bigint;
+      acceptedUnderDevelopmentKey: boolean;
+    };
+    expect(Object.isFrozen(directory)).toBe(true);
+    expect(() => {
+      directory.rosterVersion = 2n;
+    }).toThrow(TypeError);
+    expect(() => {
+      directory.acceptedUnderDevelopmentKey = true;
+    }).toThrow(TypeError);
+    expect([directory.rosterVersion, directory.acceptedUnderDevelopmentKey]).toStrictEqual([
+      1n,
+      false,
+    ]);
+  });
+
+  it('gives the provider a copy of the key, so changing that copy after a verify changes nothing', async () => {
+    const given: Uint8Array[] = [];
+    const crypto: VerifierCrypto = {
+      checkPublicKey: (key) => {
+        given.push(key);
+        return nodeProvider.checkPublicKey(key);
+      },
+      verify: (key, ...rest) => {
+        given.push(key);
+        return nodeProvider.verify(key, ...rest);
+      },
+      sha256: (data) => nodeProvider.sha256(data),
+    };
+    const { verify, checkOptions } = await setup({ crypto });
+    expect(await outcome(verify(await sign()))).toBe('accepted');
+    expect(given).toHaveLength(2);
+    for (const key of given) key.fill(0);
+    expect(await outcome(verify(await sign()))).toBe('accepted');
+    expect(checkOptions.signers.entry(aliceReference)?.identityPublicKey).toStrictEqual(
+      (await keys).alice.publicKey,
+    );
   });
 });
