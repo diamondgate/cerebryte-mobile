@@ -4,6 +4,7 @@ import { builtinModules } from 'node:module';
 import tseslint from 'typescript-eslint';
 
 const portable = 'core is pure TypeScript shared by every platform';
+const testOnly = 'packages/core/test holds test-only code, which the core never imports';
 
 export default tseslint.config(
   { ignores: ['**/dist', '**/.expo', '**/expo-env.d.ts', '**/node_modules'] },
@@ -29,6 +30,7 @@ export default tseslint.config(
               message: portable,
             },
             { group: ['node:*'], message: portable },
+            { regex: '(^|/)test(/|$)', message: testOnly },
           ],
           paths: builtinModules.map((name) => ({ name, message: portable })),
         },
