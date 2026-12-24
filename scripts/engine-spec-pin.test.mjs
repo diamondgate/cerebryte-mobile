@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { checkSpec, sha256 } from './engine-spec-pin.mjs';
+import { checkSpec, compareUrl, isOnMain, sha256 } from './engine-spec-pin.mjs';
 
 const COMMIT = '7ad0dddac83e52f92b203019face30a1f6dc1553';
 const VECTOR = '{"cases":[]}\n';
@@ -190,5 +190,37 @@ describe('checkSpec', () => {
 
     writePin({ ...validPin(), files: [] });
     expect(problems()).toEqual(['files is not an object']);
+  });
+});
+
+describe('isOnMain', () => {
+  const on = (status, sha = COMMIT) => isOnMain({ status, base_commit: { sha } }, COMMIT);
+
+  it('accepts a commit main is ahead of or identical to', () => {
+    expect(on('ahead')).toBe(true);
+    expect(on('identical')).toBe(true);
+  });
+
+  it.each(['diverged', 'behind', undefined])('rejects status %j', (status) => {
+    expect(on(status)).toBe(false);
+  });
+
+  it('rejects a comparison of another commit or of nothing', () => {
+    expect(on('ahead', COMMIT.replace(/^7/, '8'))).toBe(false);
+    expect(isOnMain({ status: 'ahead' }, COMMIT)).toBe(false);
+    expect(isOnMain(null, COMMIT)).toBe(false);
+    expect(isOnMain([], COMMIT)).toBe(false);
+  });
+});
+
+describe('compareUrl', () => {
+  it('compares the commit with main in the engine repository', () => {
+    expect(compareUrl('diamondgate/cerebryte', COMMIT)).toBe(
+      `https://api.github.com/repos/diamondgate/cerebryte/compare/${COMMIT}...main?per_page=1`,
+    );
+  });
+
+  it('refuses a commit that would change the path', () => {
+    expect(() => compareUrl('diamondgate/cerebryte', '../../other/repo')).toThrow(/^refusing /);
   });
 });

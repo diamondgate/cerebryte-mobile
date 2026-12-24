@@ -29,7 +29,7 @@ npm ci
 
 In `apps/mobile`, `npm start` starts the Expo development server and `npm run export` bundles the app for iOS and Android without any credentials.
 
-The `ci` GitHub Actions workflow runs all of these checks, plus the engine spec's provenance check and the export, on every pull request and push to `main`. It only checks: it holds no secrets and never deploys, signs or publishes.
+The `ci` GitHub Actions workflow runs all of these checks, plus the export and the engine spec's provenance check (its files match the engine repo at the pinned commit, which is on the engine's `main`), on every pull request and push to `main`. It only checks: it holds no secrets and never deploys, signs or publishes.
 
 ## Contributing
 

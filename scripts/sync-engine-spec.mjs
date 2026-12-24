@@ -1,13 +1,23 @@
 // Re-vendors every file listed in spec/engine/PIN.json from the engine repo at <commit> and
 // rewrites PIN.json with that commit and the new hashes. With --verify, writes nothing: downloads
-// every listed file at the pinned commit and fails unless each matches its pinned sha256.
+// every listed file at the pinned commit and fails unless each matches its pinned sha256. Either
+// way, the commit must be on the engine's main branch. GITHUB_TOKEN, if set, authenticates the one
+// GitHub API request that checks it; read access is enough.
 // Usage: node scripts/sync-engine-spec.mjs <40-character commit sha>
 //        node scripts/sync-engine-spec.mjs --verify
 import { writeFileSync } from 'node:fs';
 import process from 'node:process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { URL } from 'node:url';
-import { isCommit, rawUrl, readPin, sha256, specDir } from './engine-spec-pin.mjs';
+import {
+  compareUrl,
+  isCommit,
+  isOnMain,
+  rawUrl,
+  readPin,
+  sha256,
+  specDir,
+} from './engine-spec-pin.mjs';
 
 const ATTEMPTS = 4;
 const TIMEOUT_MS = 30_000;
@@ -17,17 +27,19 @@ function fail(message) {
   process.exit(1);
 }
 
-/** GET with no redirects, retrying network errors, timeouts and 5xx with backoff. */
-async function download(url) {
+/** GET with no redirects, retrying network errors, timeouts, 429 and 5xx with backoff. */
+async function download(url, headers = {}) {
   for (let attempt = 1; ; attempt++) {
     let reason;
     try {
       const response = await globalThis.fetch(url, {
+        headers,
         redirect: 'error',
         signal: globalThis.AbortSignal.timeout(TIMEOUT_MS),
       });
       if (response.ok) return new Uint8Array(await response.arrayBuffer());
-      if (response.status < 500) fail(`GET ${url} failed: HTTP ${response.status}`);
+      if (response.status < 500 && response.status !== 429)
+        fail(`GET ${url} failed: HTTP ${response.status}`);
       reason = `HTTP ${response.status}`;
     } catch (error) {
       reason = error?.cause?.message ?? error?.message ?? String(error);
@@ -50,6 +62,24 @@ const { pin, problems } = readPin();
 if (problems.length > 0) fail(`PIN.json is invalid:\n  ${problems.join('\n  ')}`);
 const commit = verify ? pin.commit : argument;
 
+const token = process.env.GITHUB_TOKEN;
+const comparison = await download(compareUrl(pin.repository, commit), {
+  accept: 'application/vnd.github+json',
+  'x-github-api-version': '2022-11-28',
+  ...(token ? { authorization: `Bearer ${token}` } : {}),
+});
+let parsed;
+try {
+  parsed = JSON.parse(new globalThis.TextDecoder().decode(comparison));
+} catch {
+  fail(`GitHub's comparison of ${commit} with main is not JSON`);
+}
+if (!isOnMain(parsed, commit)) {
+  fail(
+    `${pin.repository}@${commit} is not on main (GitHub says ${JSON.stringify(parsed?.status)})`,
+  );
+}
+
 // Download everything before writing anything, so a failed fetch leaves the pin untouched.
 const downloads = [];
 for (const [name, { source, sha256: previous }] of Object.entries(pin.files)) {
@@ -64,7 +94,7 @@ if (verify) {
   }
   if (mismatched.length > 0) fail(`Engine spec does not match ${pin.repository}@${commit}`);
   process.stdout.write(
-    `Engine spec matches ${pin.repository}@${commit}: ${downloads.length} file(s)\n`,
+    `Engine spec matches ${pin.repository}@${commit}, on main: ${downloads.length} file(s)\n`,
   );
   process.exit(0);
 }

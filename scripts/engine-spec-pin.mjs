@@ -106,6 +106,27 @@ export function checkSpec(dir = specDir) {
   return { pin, problems };
 }
 
+/** The GitHub API URL that compares `commit` with the engine's main branch. */
+export function compareUrl(repository, commit) {
+  const url = `https://api.github.com/repos/${repository}/compare/${commit}...main?per_page=1`;
+  if (new URL(url).pathname !== `/repos/${repository}/compare/${commit}...main`) {
+    throw new Error(`refusing ${url}: it leaves ${repository}`);
+  }
+  return url;
+}
+
+/**
+ * Whether a compare response for `commit` (from `compareUrl`) shows it on main. GitHub serves a
+ * fork's commits under the upstream's URLs, so a download alone does not show that.
+ */
+export function isOnMain(comparison, commit) {
+  return (
+    isPlainObject(comparison) &&
+    comparison.base_commit?.sha === commit &&
+    (comparison.status === 'ahead' || comparison.status === 'identical')
+  );
+}
+
 /** The raw.githubusercontent.com URL of `source` at `commit`, refusing anything outside that tree. */
 export function rawUrl(repository, commit, source) {
   const url = `https://raw.githubusercontent.com/${repository}/${commit}/${source}`;
