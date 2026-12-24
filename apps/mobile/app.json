@@ -1,0 +1,16 @@
+{
+  "expo": {
+    "name": "Cerebryte",
+    "slug": "cerebryte-mobile",
+    "version": "0.0.0",
+    "scheme": "cerebryte",
+    "platforms": ["ios", "android"],
+    "ios": {
+      "bundleIdentifier": "com.example.cerebryte"
+    },
+    "android": {
+      "package": "com.example.cerebryte"
+    },
+    "plugins": ["expo-router"]
+  }
+}
