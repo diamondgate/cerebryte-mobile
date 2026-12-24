@@ -192,6 +192,14 @@ describe('the Node provider with malformed input', () => {
   const sInt = derInteger(s);
   const content = [...rInt, ...sInt];
 
+  // These cases keep the vector's r and s, so only the encoding check can refuse them.
+  it("keeps the vector's r and s, whose r has its high bit set", async () => {
+    expect(r >= 2n ** 255n).toBe(true);
+    expect(
+      await verify(publicKey, withEcdsa(signature, derSequence(rInt, sInt)), message, empty),
+    ).toBe(true);
+  });
+
   it.each([
     ['empty', empty],
     ['only the ML-DSA half', mldsaHalf(signature)],
@@ -209,8 +217,8 @@ describe('the Node provider with malformed input', () => {
     ['a wrong integer tag', derSequence([0x03, ...rInt.slice(1)], sInt)],
     ['a negative r', derSequence([0x02, 0x01, 0xff], sInt)],
     [
-      'r with its high bit set and no leading zero',
-      derSequence([0x02, 0x20, ...fixed32(N - 1n)], sInt),
+      'r without the zero byte its high bit needs, which reads as negative',
+      derSequence([0x02, 0x20, ...fixed32(r)], sInt),
     ],
     [
       'a non-minimal leading zero on r',
