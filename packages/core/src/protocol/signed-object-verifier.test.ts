@@ -319,6 +319,22 @@ describe('SignedObjectVerifier time arithmetic', () => {
     expect(await outcome((await setup({ clock })).verify(await sign()))).toBe('not_yet_valid');
   });
 
+  it.each([
+    ['a numeric string', String(Number(NOW) * 1000)],
+    ['a bigint', NOW * 1000n],
+    ['undefined', undefined],
+    ['a Date', new Date(Number(NOW) * 1000)],
+  ])('throws a TypeError for a clock that answers %s, at check and at commit', async (_, now) => {
+    const clock = new ManualClock(NOW);
+    const { check, verifier, store } = await setup({ clock });
+    const object = await sign();
+    const checked = await check(object);
+    clock.now = () => now as unknown as number;
+    await expect(check(object)).rejects.toThrow(TypeError);
+    await expect(verifier.commit(checked)).rejects.toThrow(TypeError);
+    expect(store.entries.size).toBe(0);
+  });
+
   it('refuses a lifetime that overflows i64', async () => {
     const object = await sign({ issuedAt: INT64_MIN, expiresAt: INT64_MAX });
     expect(await outcome((await setup()).verify(object))).toBe('lifetime_too_long');

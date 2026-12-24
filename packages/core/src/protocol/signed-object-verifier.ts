@@ -475,9 +475,13 @@ async function replayStoreCall(call: () => Promise<boolean>): Promise<boolean> {
 
 /**
  * Milliseconds floored to whole Unix seconds, exactly, saturating outside i64. A NaN clock reads as
- * the earliest time, so nothing is yet valid.
+ * the earliest time, so nothing is yet valid, as in the engine. A clock that answers anything but a
+ * number is the setup's fault, a TypeError.
  */
 function wholeSeconds(milliseconds: number): bigint {
+  if (typeof milliseconds !== 'number') {
+    throw new TypeError('verifier clock: now() is not a number');
+  }
   if (!Number.isFinite(milliseconds)) return milliseconds === Infinity ? INT64_MAX : INT64_MIN;
   const ms = BigInt(Math.floor(milliseconds));
   const seconds = ms / 1000n - (ms % 1000n < 0n ? 1n : 0n);
