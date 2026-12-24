@@ -1,4 +1,4 @@
-export { concatBytes, equalBytes, fromHex, Reader, toHex } from './bytes';
+export { concatBytes, copyBytes, equalBytes, fromHex, Reader, toHex } from './bytes';
 export type {
   CryptoProvider,
   DecapsulationKeyPair,
@@ -7,3 +7,39 @@ export type {
   HpkeSenderContext,
   VectorCryptoProvider,
 } from './crypto/provider';
+export {
+  contentHash,
+  parseSignedObject,
+  signatureContext,
+  SignedObjectRejection,
+  signedObjectRejectionReasons,
+} from './protocol/signed-object';
+export type {
+  ProtocolVersion,
+  SignatureLabel,
+  SignatureRole,
+  SignatureSlot,
+  SignedObject,
+  SignedObjectHeader,
+  SignedObjectRejectionReason,
+  SignerReference,
+} from './protocol/signed-object';
+export { signSignedObject } from './protocol/signed-object-signer';
+export type {
+  SignedObjectDraft,
+  SignedObjectKeys,
+  SignerCrypto,
+} from './protocol/signed-object-signer';
+export { SignedObjectVerifier, SignerDirectory } from './protocol/signed-object-verifier';
+export type {
+  CheckedObject,
+  CheckOptions,
+  ReplayKey,
+  ReplayStore,
+  SignerDirectoryEntry,
+  SignerDirectoryInit,
+  VerifiedObject,
+  VerifierClock,
+  VerifierCrypto,
+  VerifierPolicy,
+} from './protocol/signed-object-verifier';
