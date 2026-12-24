@@ -21,6 +21,10 @@
     "roster.json": {
       "source": "spec/vectors/roster.json",
       "sha256": "6d7f08393a81c2f633cc32ed2272c6d1f61331184fb68d1eb2e4a38e9224f63e"
+    },
+    "prekey.json": {
+      "source": "spec/vectors/prekey.json",
+      "sha256": "aeaa27d3008910678c501bbf54729694195aa6d78af0df5cee2f8265f1fa4405"
     }
   }
 }

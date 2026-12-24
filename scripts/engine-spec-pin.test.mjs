@@ -8,6 +8,15 @@ import { checkSpec, sha256 } from './engine-spec-pin.mjs';
 
 const COMMIT = '7ad0dddac83e52f92b203019face30a1f6dc1553';
 const VECTOR = '{"cases":[]}\n';
+const REQUIRED = [
+  'Tests/CerebryteProtocolTests/Resources/rfc10073-mldsa65-ecdsa-p256-sha512.json',
+  'spec/vectors/prekey.json',
+  'spec/vectors/roster.json',
+  'spec/vectors/sealed-box.json',
+  'spec/vectors/session.json',
+  'spec/vectors/signed-object.json',
+];
+const baseName = (source) => source.slice(source.lastIndexOf('/') + 1);
 
 let path;
 let dir;
@@ -20,12 +29,9 @@ function validPin() {
   return {
     repository: 'diamondgate/cerebryte',
     commit: COMMIT,
-    files: {
-      'signed-object.json': {
-        source: 'spec/vectors/signed-object.json',
-        sha256: sha256(Buffer.from(VECTOR)),
-      },
-    },
+    files: Object.fromEntries(
+      REQUIRED.map((source) => [baseName(source), { source, sha256: sha256(Buffer.from(VECTOR)) }]),
+    ),
   };
 }
 
@@ -41,7 +47,7 @@ beforeEach(() => {
   path = mkdtempSync(join(tmpdir(), 'engine-spec-'));
   dir = pathToFileURL(`${path}/`);
   writePin(validPin());
-  writeFileSync(join(path, 'signed-object.json'), VECTOR);
+  for (const source of REQUIRED) writeFileSync(join(path, baseName(source)), VECTOR);
   writeFileSync(join(path, 'README.md'), '# notes\n');
 });
 
@@ -76,8 +82,39 @@ describe('checkSpec', () => {
   });
 
   it('rejects a file that PIN.json does not list', () => {
-    writeFileSync(join(path, 'session.json'), VECTOR);
-    expect(problems()).toEqual(['"session.json" is in spec/engine but not listed in PIN.json']);
+    writeFileSync(join(path, 'grants.json'), VECTOR);
+    expect(problems()).toEqual(['"grants.json" is in spec/engine but not listed in PIN.json']);
+  });
+
+  it('accepts a pinned file beyond the required ones', () => {
+    const entry = { source: 'spec/vectors/grants.json', sha256: sha256(Buffer.from(VECTOR)) };
+    writePin(withEntry('grants.json', entry));
+    writeFileSync(join(path, 'grants.json'), VECTOR);
+    expect(problems()).toEqual([]);
+  });
+
+  it('rejects an empty files object', () => {
+    writePin({ ...validPin(), files: {} });
+    expect(problems()).toEqual([
+      'files is empty',
+      ...REQUIRED.map((source) => `${source} is required but not pinned`),
+    ]);
+  });
+
+  it.each(REQUIRED)('rejects a pin without %s', (source) => {
+    const pin = validPin();
+    delete pin.files[baseName(source)];
+    writePin(pin);
+    expect(problems()).toEqual([`${source} is required but not pinned`]);
+  });
+
+  it('rejects a required file pinned from another source', () => {
+    const entry = {
+      source: 'spec/vectors/rfc10073-mldsa65-ecdsa-p256-sha512.json',
+      sha256: '0'.repeat(64),
+    };
+    writePin(withEntry('rfc10073-mldsa65-ecdsa-p256-sha512.json', entry));
+    expect(problems()).toEqual([`${REQUIRED[0]} is required but not pinned`]);
   });
 
   it('rejects an unreadable or malformed PIN.json', () => {
@@ -118,11 +155,9 @@ describe('checkSpec', () => {
     'spec/vectors/.json',
     ['spec/vectors/signed-object.json'],
   ])('rejects source %j, which is off the allowlist', (source) => {
-    writePin(
-      withEntry('signed-object.json', { ...validPin().files['signed-object.json'], source }),
-    );
+    writePin(withEntry('extra.json', { source, sha256: '0'.repeat(64) }));
     expect(problems()).toEqual([
-      expect.stringMatching(/^"signed-object\.json": source is not a JSON file in /),
+      expect.stringMatching(/^"extra\.json": source is not a JSON file in /),
     ]);
   });
 

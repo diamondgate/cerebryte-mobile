@@ -8,6 +8,15 @@ export const specDir = new URL('../spec/engine/', import.meta.url);
 // The only repository and engine directories a pin may vendor from.
 const REPOSITORY = 'diamondgate/cerebryte';
 const SOURCE_DIRS = ['spec/vectors/', 'Tests/CerebryteProtocolTests/Resources/'];
+// The vectors the core is tested against; a pin may add others but never drop one of these.
+const REQUIRED_SOURCES = [
+  'Tests/CerebryteProtocolTests/Resources/rfc10073-mldsa65-ecdsa-p256-sha512.json',
+  'spec/vectors/prekey.json',
+  'spec/vectors/roster.json',
+  'spec/vectors/sealed-box.json',
+  'spec/vectors/session.json',
+  'spec/vectors/signed-object.json',
+];
 
 const ownFiles = new Set(['pin.json', 'readme.md']);
 const isOwnFile = (name) => ownFiles.has(name.toLowerCase());
@@ -61,6 +70,11 @@ export function readPin(dir = specDir) {
     }
     if (!isSha256(entry.sha256))
       problems.push(`${label}: sha256 is not 64 lowercase hex characters`);
+  }
+  if (Object.keys(pin.files).length === 0) problems.push('files is empty');
+  for (const source of REQUIRED_SOURCES) {
+    if (pin.files[baseName(source)]?.source !== source)
+      problems.push(`${source} is required but not pinned`);
   }
   return { pin, problems };
 }
