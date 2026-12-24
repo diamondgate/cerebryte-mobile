@@ -51,7 +51,8 @@ export async function signSignedObject<SigningKey>(
 ): Promise<Uint8Array<ArrayBuffer>> {
   // Read and copied before the first await, so the bytes signed are the bytes framed.
   const content = copyBytes(body, 'sign: body');
-  if ((draft.presenceSigner === null) !== (keys.presence === undefined)) {
+  const { identity, presence } = keys;
+  if ((draft.presenceSigner === null) !== (presence === undefined)) {
     throw new TypeError(
       'sign: a presence key is given exactly when the draft names a presence signer',
     );
@@ -84,14 +85,14 @@ export async function signSignedObject<SigningKey>(
     {
       signer: header.signer,
       role: 'identity',
-      signature: await crypto.sign(keys.identity, message, context),
+      signature: await crypto.sign(identity, message, context),
     },
   ];
-  if (header.presenceSigner && keys.presence !== undefined) {
+  if (header.presenceSigner && presence !== undefined) {
     signatures.push({
       signer: header.presenceSigner,
       role: 'presence',
-      signature: await crypto.sign(keys.presence, message, context),
+      signature: await crypto.sign(presence, message, context),
     });
   }
   return encodeSignedObject({ encodedHeader, bodyDigest, salt, body: content, signatures });

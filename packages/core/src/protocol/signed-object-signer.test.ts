@@ -474,6 +474,22 @@ describe('signSignedObject refusals', () => {
     );
   });
 
+  it('signs with the keys as they were when called, whatever the caller changes after', async () => {
+    const k = await keys;
+    const given: { identity: NodeSigningKey; presence?: NodeSigningKey } = {
+      identity: k.alice,
+      presence: k.alicePresence,
+    };
+    const result = signSignedObject(nodeProvider, draft({ presenceSigner: alice }), BODY, given);
+    given.identity = k.bob;
+    delete given.presence;
+    const verified = await (await setup()).verify(await result);
+    expect(verified.signedBy).toStrictEqual([
+      { signer: alice, role: 'identity' },
+      { signer: alice, role: 'presence' },
+    ]);
+  });
+
   it('signs the draft and body as they were when called, whatever the caller changes after', async () => {
     const k = await keys;
     const signer = { kind: 'roster-key' as const, id: 'alice' };
