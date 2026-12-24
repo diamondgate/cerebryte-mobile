@@ -132,7 +132,6 @@ export const INT64_MIN = -(2n ** 63n);
 export const INT64_MAX = 2n ** 63n - 1n;
 export const UINT64_MAX = 2n ** 64n - 1n;
 const ROLES: Readonly<Record<number, SignatureRole>> = { 1: 'identity', 2: 'presence' };
-const ROLE_BYTES: Readonly<Record<SignatureRole, number>> = { identity: 1, presence: 2 };
 const SIGNER_KINDS = { rosterKey: 1, sessionCertificate: 2, developmentKey: 3 } as const;
 
 const malformed = () => new SignedObjectRejection('malformed');
@@ -424,9 +423,19 @@ function readLabel(reader: Reader): SignatureLabel {
 }
 
 function encodeLabel({ signer, role }: SignatureLabel): Uint8Array<ArrayBuffer> {
-  const roleByte = ROLE_BYTES[role];
-  if (roleByte === undefined) throw new TypeError('signature label: unknown role');
-  return concatBytes(encodeSignerReference(signer), Uint8Array.of(roleByte));
+  return concatBytes(encodeSignerReference(signer), Uint8Array.of(roleByte(role)));
+}
+
+/** A switch, not an object lookup, so a name such as toString or __proto__ is no role. */
+function roleByte(role: SignatureRole): number {
+  switch (role) {
+    case 'identity':
+      return 1;
+    case 'presence':
+      return 2;
+    default:
+      throw new TypeError('signature label: unknown role');
+  }
 }
 
 function sameLabels(a: readonly SignatureLabel[], b: readonly SignatureLabel[]): boolean {

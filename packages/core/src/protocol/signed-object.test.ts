@@ -430,6 +430,19 @@ describe('encodeHeader and encodeSignedObject', () => {
     }
   });
 
+  it.each(['toString', 'constructor', '__proto__', 'hasOwnProperty', 'valueOf', ''])(
+    'encodeSignedObject refuses the role name %j, which an object lookup would find',
+    (role) => {
+      const object = parseSignedObject(valid);
+      const [slot] = object.signatures;
+      if (!slot) throw new Error('the vector object has a slot');
+      const signatures = [{ ...slot, role: role as 'identity' }];
+      expect(() => encodeSignedObject({ ...object, signatures })).toThrow(
+        new TypeError('signature label: unknown role'),
+      );
+    },
+  );
+
   it('encodeSignerReference writes each kind as the parser reads it', () => {
     expect(encodeSignerReference(alice as never)).toStrictEqual(
       Uint8Array.of(1, 5, ...Array.from('alice', (c) => c.charCodeAt(0))),
