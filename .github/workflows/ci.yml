@@ -26,8 +26,9 @@ jobs:
           persist-credentials: false
 
       # The job always runs and reports, so it can be a required check. A pull
-      # request that changes only Markdown skips the code checks; formatting,
-      # which covers Markdown, always runs.
+      # request that changes only Markdown outside spec/engine skips the code
+      # checks; formatting, which covers Markdown, always runs. Anything under
+      # spec/engine counts as code: the pin check looks at every file there.
       - name: Decide whether code changed
         id: scope
         run: |
@@ -40,11 +41,11 @@ jobs:
           # rename's old path too, so code renamed to .md still counts as code. A git
           # error fails the step instead of skipping the checks.
           changed=$(git diff --name-only --no-renames HEAD^1 HEAD)
-          if [ -z "$changed" ] || grep -qvE '\.md$' <<< "$changed"; then
+          if [ -z "$changed" ] || grep -qvE '\.md$' <<< "$changed" || grep -q '^spec/engine/' <<< "$changed"; then
             echo "code=true" >> "$GITHUB_OUTPUT"
           else
             echo "code=false" >> "$GITHUB_OUTPUT"
-            echo "Only Markdown changed; skipping typecheck, lint, tests, the engine spec and the export." >> "$GITHUB_STEP_SUMMARY"
+            echo "Only Markdown outside spec/engine changed; skipping typecheck, lint, tests, the engine spec and the export." >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
