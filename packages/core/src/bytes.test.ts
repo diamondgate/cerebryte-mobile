@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { concatBytes, equalBytes, fromHex, Reader, toHex } from './bytes';
+import { concatBytes, copyBytes, equalBytes, fromHex, Reader, toHex } from './bytes';
 
 const bytes = (...values: number[]) => Uint8Array.from(values);
 
@@ -21,6 +21,39 @@ describe('hex', () => {
       expect(() => fromHex(text)).toThrow(SyntaxError);
     },
   );
+});
+
+describe('copyBytes', () => {
+  it('copies a Uint8Array, so later changes to the source do not show', () => {
+    const source = bytes(1, 2);
+    const copy = copyBytes(source, 'input');
+    source[0] = 9;
+    expect(copy).toEqual(bytes(1, 2));
+  });
+
+  it('copies a Uint8Array subclass that slices to a view', () => {
+    class View extends Uint8Array {
+      override slice(start?: number, end?: number) {
+        return this.subarray(start, end) as Uint8Array<ArrayBuffer>;
+      }
+    }
+    const source = View.from([1, 2]);
+    const copy = copyBytes(source, 'input');
+    source[0] = 9;
+    expect(copy).toEqual(bytes(1, 2));
+  });
+
+  it.each([
+    ['an ArrayBuffer', new ArrayBuffer(2)],
+    ['a DataView', new DataView(new ArrayBuffer(2))],
+    ['a Uint16Array', new Uint16Array(2)],
+    ['an array', [1, 2]],
+    ['a string', 'ab'],
+  ])('refuses %s', (_, value) => {
+    expect(() => copyBytes(value as unknown as Uint8Array, 'input')).toThrow(
+      new TypeError('input is not a Uint8Array'),
+    );
+  });
 });
 
 describe('concatBytes', () => {
