@@ -7,3 +7,33 @@ export type {
   HpkeSenderContext,
   VectorCryptoProvider,
 } from './crypto/provider';
+export {
+  contentHash,
+  parseSignedObject,
+  signatureContext,
+  SignedObjectRejection,
+  signedObjectRejectionReasons,
+} from './protocol/signed-object';
+export type {
+  ProtocolVersion,
+  SignatureLabel,
+  SignatureRole,
+  SignatureSlot,
+  SignedObject,
+  SignedObjectHeader,
+  SignedObjectRejectionReason,
+  SignerReference,
+} from './protocol/signed-object';
+export { SignedObjectVerifier, SignerDirectory } from './protocol/signed-object-verifier';
+export type {
+  CheckedObject,
+  CheckOptions,
+  ReplayKey,
+  ReplayStore,
+  SignerDirectoryEntry,
+  SignerDirectoryInit,
+  VerifiedObject,
+  VerifierClock,
+  VerifierCrypto,
+  VerifierPolicy,
+} from './protocol/signed-object-verifier';
