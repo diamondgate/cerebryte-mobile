@@ -34,6 +34,7 @@ import {
   type SignerDirectoryInit,
   type VerifierCrypto,
   type VerifierPolicy,
+  OBJECT_TYPES_WITH_OWN_VERIFIER,
   SignedObjectVerifier,
   SignerDirectory,
 } from './signed-object-verifier';
@@ -859,5 +860,55 @@ describe('SignerDirectory immutability', () => {
     expect(checkOptions.signers.entry(aliceReference)?.identityPublicKey).toStrictEqual(
       (await keys).alice.publicKey,
     );
+  });
+});
+
+describe('SignedObjectVerifier and object types with their own verifier', () => {
+  it('lists exactly the types the engine spec gives rules of their own', () => {
+    expect(OBJECT_TYPES_WITH_OWN_VERIFIER).toStrictEqual([
+      'roster',
+      'roster-checkpoint',
+      'prekey',
+      'enrollment-prekey',
+      'enrollment-response',
+      'enrollment-token',
+      'enrollment-pending',
+      'session-hello',
+      'session-accept',
+      'session-finish',
+      'clock-reset',
+    ]);
+    expect(Object.isFrozen(OBJECT_TYPES_WITH_OWN_VERIFIER)).toBe(true);
+  });
+
+  it.each(OBJECT_TYPES_WITH_OWN_VERIFIER)(
+    'refuses to check or verify %s with a RangeError, before reading the object',
+    async (objectType) => {
+      const k = await keys;
+      const { verifier, checkOptions, store } = await setup();
+      const options = { ...checkOptions, expectedObjectType: objectType };
+      const object = await sign({ objectType }, [k.alice]);
+      for (const encoded of [object, new Uint8Array(0)]) {
+        await expect(verifier.check(encoded, options)).rejects.toThrow(
+          new RangeError(`check: ${objectType} objects need their own verifier`),
+        );
+        await expect(verifier.verify(encoded, options)).rejects.toThrow(RangeError);
+      }
+      expect(store.entries.size).toBe(0);
+    },
+  );
+
+  it('still verifies other types, such as directory-request, and refuses a type that is not a string', async () => {
+    const k = await keys;
+    const { verifier, checkOptions } = await setup();
+    const object = await sign({ objectType: 'directory-request' }, [k.alice]);
+    const options = { ...checkOptions, expectedObjectType: 'directory-request' };
+    expect(await outcome(verifier.verify(object, options))).toBe('accepted');
+    const notString = { ...checkOptions, expectedObjectType: 1 as unknown as string };
+    await expect(verifier.check(object, notString)).rejects.toThrow(TypeError);
+  });
+
+  it('is never asked for such a type by the engine vectors', () => {
+    expect(OBJECT_TYPES_WITH_OWN_VERIFIER).not.toContain(vector.verifier.expected_object_type);
   });
 });

@@ -46,6 +46,27 @@ const MLDSA_PUBLIC_KEY_LENGTH = 1952;
 /** The ML-DSA-65 key, then the uncompressed P-256 point 0x04 || x || y. */
 const COMPOSITE_PUBLIC_KEY_LENGTH = MLDSA_PUBLIC_KEY_LENGTH + 65;
 
+/**
+ * Object types the engine's spec (docs/spec/signed-object.md) gives verification rules of their own,
+ * beyond or instead of this verifier's checks: rosters and checkpoints (roster.md), prekeys
+ * (sealed-box.md), the enrollment objects (enrollment.md), the session handshake (session.md) and
+ * clock resets (time.md). Some skip replay or the clock, or need signers this verifier does not
+ * restrict, so it refuses to be asked for them; each needs its own verifier.
+ */
+export const OBJECT_TYPES_WITH_OWN_VERIFIER: readonly string[] = Object.freeze([
+  'roster',
+  'roster-checkpoint',
+  'prekey',
+  'enrollment-prekey',
+  'enrollment-response',
+  'enrollment-token',
+  'enrollment-pending',
+  'session-hello',
+  'session-accept',
+  'session-finish',
+  'clock-reset',
+]);
+
 const reject = (reason: SignedObjectRejectionReason, options?: ErrorOptions) =>
   new SignedObjectRejection(reason, options);
 
@@ -188,6 +209,7 @@ function copyEntry(entry: SignerDirectoryEntry | undefined): SignerDirectoryEntr
 }
 
 export interface CheckOptions {
+  /** Never one of OBJECT_TYPES_WITH_OWN_VERIFIER: asking for one is a RangeError. */
   readonly expectedObjectType: string;
   readonly signers: SignerDirectory;
   /** Raise it only from vault-signed rosters, never from other objects. */
@@ -298,11 +320,20 @@ export class SignedObjectVerifier {
     return this.commit(await this.check(encoded, options));
   }
 
-  /** Every check, recording nothing. */
+  /**
+   * Every check, recording nothing. Rejects with a RangeError, before reading the object, when the
+   * expected object type is one of OBJECT_TYPES_WITH_OWN_VERIFIER.
+   */
   async check(encoded: Uint8Array, options: CheckOptions): Promise<CheckedObject> {
     // Copied before the first await, so the bytes checked are the bytes committed.
     const bytes = copyBytes(encoded, 'check: encoded object');
     const { expectedObjectType, signers } = options;
+    if (typeof expectedObjectType !== 'string') {
+      throw new TypeError('check: expected object type is not a string');
+    }
+    if (OBJECT_TYPES_WITH_OWN_VERIFIER.includes(expectedObjectType)) {
+      throw new RangeError(`check: ${expectedObjectType} objects need their own verifier`);
+    }
     if (!(signers instanceof SignerDirectory)) {
       throw new TypeError('check: signers is not a SignerDirectory');
     }
