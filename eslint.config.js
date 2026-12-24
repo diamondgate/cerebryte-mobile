@@ -24,7 +24,10 @@ export default tseslint.config(
         {
           patterns: [
             { regex: '^react($|[-/])', message: portable },
-            { regex: 'react-native|@react-navigation|expo', message: portable },
+            {
+              regex: '(^|/)(@?expo([-/]|$)|@react-navigation(/|$)|[^/]*react-native)',
+              message: portable,
+            },
             { group: ['node:*'], message: portable },
           ],
           paths: builtinModules.map((name) => ({ name, message: portable })),
