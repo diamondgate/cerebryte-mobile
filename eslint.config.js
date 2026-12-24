@@ -23,15 +23,15 @@ export default tseslint.config(
         'error',
         {
           patterns: [
-            {
-              regex: '^(react|react-native|expo|@react-native|@expo)($|[-/])',
-              message: portable,
-            },
+            { regex: '^react($|[-/])', message: portable },
+            { regex: 'react-native|@react-navigation|expo', message: portable },
             { group: ['node:*'], message: portable },
           ],
           paths: builtinModules.map((name) => ({ name, message: portable })),
         },
       ],
+      // A dynamic import would get past no-restricted-imports.
+      'no-restricted-syntax': ['error', { selector: 'ImportExpression', message: portable }],
     },
   },
   prettier,
