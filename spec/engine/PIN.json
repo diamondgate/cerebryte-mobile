@@ -1,0 +1,26 @@
+{
+  "repository": "diamondgate/cerebryte",
+  "commit": "7ad0dddac83e52f92b203019face30a1f6dc1553",
+  "files": {
+    "rfc10073-mldsa65-ecdsa-p256-sha512.json": {
+      "source": "Tests/CerebryteProtocolTests/Resources/rfc10073-mldsa65-ecdsa-p256-sha512.json",
+      "sha256": "79c96a19790f476526fc74716fa829e4dcb8fd92cc6d5e3944df2c2343a2d712"
+    },
+    "signed-object.json": {
+      "source": "spec/vectors/signed-object.json",
+      "sha256": "0b1de7eb7209ef15e5574e45f34cda4b862d213f854d5a72d1aeac4504889bb3"
+    },
+    "session.json": {
+      "source": "spec/vectors/session.json",
+      "sha256": "6d1f48d0f019a1063b71fdb25e67f22ab44a324dc54f67f1eb6bc0dcc96a782f"
+    },
+    "sealed-box.json": {
+      "source": "spec/vectors/sealed-box.json",
+      "sha256": "4ec018b847458cd1fa40cc2d39de3cd950b8b64572f24b900a4863a71b5b5ed9"
+    },
+    "roster.json": {
+      "source": "spec/vectors/roster.json",
+      "sha256": "6d7f08393a81c2f633cc32ed2272c6d1f61331184fb68d1eb2e4a38e9224f63e"
+    }
+  }
+}
