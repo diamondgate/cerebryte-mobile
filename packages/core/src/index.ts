@@ -75,6 +75,13 @@ export type {
   VerifierCrypto,
   VerifierPolicy,
 } from './protocol/signed-object-verifier';
+export { checkedReason, RequestNotSent, UNRECOGNIZED_REASON } from './session/carrier';
+export type {
+  CarrierAnswer,
+  CoordinatorProblem,
+  ResponderHint,
+  SessionCarrier,
+} from './session/carrier';
 export { SessionFrameError, sessionEnds } from './session/channel';
 export type {
   InitiatorEvent,
@@ -83,6 +90,16 @@ export type {
   SessionEnd,
   SessionFrameFailure,
 } from './session/channel';
+export { ClientFailure, clientSessionEnds, SessionClient } from './session/client';
+export type {
+  ClientFailureDetail,
+  ClientSessionEnd,
+  EndedSession,
+  OpenedSession,
+  SessionClientClock,
+  SessionClientOptions,
+} from './session/client';
+export type { HandshakeClock, HandshakeClockOffset } from './session/clock-offset';
 export {
   FrameRejection,
   frameRejectionReasons,
@@ -90,4 +107,20 @@ export {
   MAX_PAYLOAD,
 } from './session/frame';
 export type { FrameRejectionReason } from './session/frame';
+export { SessionRejection, sessionRejectionReasons } from './session/handshake';
+export type { SessionRejectionReason } from './session/handshake';
+export {
+  ACCEPT_LIMIT,
+  CarrierError,
+  createDirectHttpCarrier,
+  JSON_ANSWER_LIMIT,
+} from './session/http-carrier';
+export type {
+  CarrierFetch,
+  CarrierFetchInit,
+  CarrierFetchResponse,
+  DirectHttpCarrierOptions,
+} from './session/http-carrier';
+export type { SessionIdentity } from './session/initiator';
 export type { SessionRequest, SessionResponse } from './session/message';
+export type { SessionRoster, SessionRosterSnapshot } from './session/roster-port';
