@@ -36,16 +36,25 @@ export type {
 } from './protocol/signed-object';
 export {
   encodeSealBinding,
+  openSealedBox,
   parseSealedBox,
+  sealBox,
   SealedBoxRejection,
   sealedBoxRejectionReasons,
+  SealingError,
+  sealingErrorReasons,
 } from './protocol/sealed-box';
 export type {
+  OpeningCrypto,
+  OpenOptions,
   SealBinding,
   SealedBox,
   SealedBoxRecipient,
   SealedBoxRejectionReason,
+  SealingCrypto,
+  SealingErrorReason,
   SealPurpose,
+  SealRecipient,
 } from './protocol/sealed-box';
 export { signSignedObject } from './protocol/signed-object-signer';
 export type {
