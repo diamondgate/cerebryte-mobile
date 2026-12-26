@@ -45,6 +45,10 @@ jobs:
         if: steps.scope.outputs.native == 'true'
         run: .github/scripts/npm-retry.sh ci
 
+      - name: Verify registry signatures
+        if: steps.scope.outputs.native == 'true'
+        run: .github/scripts/npm-retry.sh audit signatures
+
       - name: Toolchain
         if: steps.scope.outputs.native == 'true'
         run: |
@@ -94,6 +98,10 @@ jobs:
         if: steps.scope.outputs.native == 'true'
         run: .github/scripts/npm-retry.sh ci
 
+      - name: Verify registry signatures
+        if: steps.scope.outputs.native == 'true'
+        run: .github/scripts/npm-retry.sh audit signatures
+
       # Gradle 9 and the Android Gradle Plugin 9 run on JDK 17, which the runner image ships.
       - name: Toolchain
         if: steps.scope.outputs.native == 'true'
@@ -106,6 +114,12 @@ jobs:
         if: steps.scope.outputs.native == 'true'
         working-directory: apps/mobile
         run: npx expo prebuild -p android --no-install
+
+      # Prebuild writes the Gradle wrapper; this checks every wrapper JAR in the workspace, those in
+      # node_modules included, against the checksums of Gradle's own releases.
+      - name: Validate the Gradle wrapper
+        if: steps.scope.outputs.native == 'true'
+        uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       - name: Build the debug app for x86_64
         if: steps.scope.outputs.native == 'true'
