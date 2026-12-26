@@ -1,4 +1,14 @@
-export { concatBytes, copyBytes, equalBytes, fromHex, Reader, toHex } from './bytes';
+export {
+  concatBytes,
+  copyBytes,
+  equalBytes,
+  fromBase64Strict,
+  fromHex,
+  Reader,
+  toBase64,
+  toHex,
+  Writer,
+} from './bytes';
 export type {
   CryptoProvider,
   DecapsulationKeyPair,
