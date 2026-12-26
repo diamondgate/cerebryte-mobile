@@ -7,12 +7,13 @@ Mobile app for remote management of Cerebryte fleets — status, logs, job submi
 npm workspaces:
 
 - `packages/core`: pure TypeScript shared by both platforms. It imports nothing from React Native or Expo.
+- `packages/core/test`: test-only helpers, among them a crypto provider over Node's WebCrypto. The core never imports them and does not export them.
 - `apps/mobile`: the Expo (React Native) app for iOS and Android. So far it has one placeholder screen.
 - `spec/engine`: protocol test vectors vendored from the engine at a pinned commit; see [spec/engine/README.md](spec/engine/README.md).
 
 ## Development
 
-Needs Node.js 24 or later. From the repository root:
+Needs Node.js 24.8 or later: the core's tests sign with ML-DSA-65 contexts through Node's WebCrypto. From the repository root:
 
 ```sh
 npm ci
