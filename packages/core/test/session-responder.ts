@@ -2,7 +2,7 @@
 // ("The hello", "The finish"), matching its SessionResponder and PendingSession: it checks the
 // vectors' hellos and finishes, and answers the session client's tests as the coordinator would.
 // The app is never a responder, so none of this is in the core.
-import { equalBytes, toBase64 } from '../src/bytes';
+import { equalBytes, toBase64, toHex } from '../src/bytes';
 import type {
   CryptoProvider,
   DecapsulationKeyPair,
@@ -10,12 +10,19 @@ import type {
   HpkeSenderContext,
 } from '../src/crypto/provider';
 import { contentHash, parseSignedObject } from '../src/protocol/signed-object';
+import { MemoryReplayStore } from './signed-object.fixtures';
 import { signSignedObject } from '../src/protocol/signed-object-signer';
 import {
   type ReplayStore,
   type VerifierClock,
   wholeSeconds,
 } from '../src/protocol/signed-object-verifier';
+import {
+  type CarrierAnswer,
+  type ResponderHint,
+  type SessionCarrier,
+  RequestNotSent,
+} from '../src/session/carrier';
 import { ResponderSession } from '../src/session/channel';
 import { type Frame, FrameRejection, openFrame, parseFrame } from '../src/session/frame';
 import {
@@ -33,6 +40,7 @@ import {
   transcriptHash,
 } from '../src/session/handshake';
 import type { SessionIdentity } from '../src/session/initiator';
+import type { SessionRequest, SessionResponse } from '../src/session/message';
 import type { SessionRosterSnapshot } from '../src/session/roster-port';
 
 type Crypto = CryptoProvider<unknown, unknown>;
@@ -294,4 +302,205 @@ async function sign(
   } catch (cause) {
     throw new SessionRejection('signing_failed', { cause });
   }
+}
+
+/** What the fake coordinator does with one call, in place of answering it. */
+export type Fault =
+  /** Fails before anything left: RequestNotSent, and the coordinator sees nothing. */
+  | { readonly kind: 'unsent' }
+  /** Carries the call out, then loses the answer: a network failure on the way back. */
+  | { readonly kind: 'lost' }
+  /** Refuses the call, carrying nothing out. */
+  | { readonly kind: 'refuse'; readonly status: number; readonly reason: string }
+  /** Carries a request out and answers with no frame, a 204. */
+  | { readonly kind: 'no_frame' }
+  /** Answers a request with the coordinator's close, without carrying it out. */
+  | { readonly kind: 'close' }
+  /** Carries a request out and answers a frame that does not open. */
+  | { readonly kind: 'garble' }
+  /** Waits for `until` before carrying the call out. */
+  | { readonly kind: 'delay'; readonly until: Promise<void> };
+
+/** The calls a fault can be queued for. */
+export type Call = 'responder' | 'hello' | 'finish' | 'request' | 'close';
+
+export interface CoordinatorOptions extends Omit<ResponderOptions, 'replayStore'> {
+  /** Answers each request it opens; by default, 200 with the request's path as the body. */
+  readonly handle?: (request: SessionRequest) => SessionResponse;
+}
+
+const problem = (status: number, reason: string): CarrierAnswer<never> => ({
+  kind: 'refused',
+  problem: { status, reason },
+});
+
+/**
+ * The coordinator's session operations in memory, over the test responder, as a SessionCarrier
+ * for the session client's tests. It records every call that reached it, and refuses a request
+ * for a session already holding one unanswered (property 8). Faults are queued per call.
+ */
+export class FakeCoordinator implements SessionCarrier {
+  /** Every call that reached the coordinator, in order. */
+  readonly calls: Call[] = [];
+  /** The paths of the requests it opened, in order. */
+  readonly requests: string[] = [];
+  /** The most unanswered requests any one session held at once. */
+  mostInFlight = 0;
+  /** The responder the hint names. */
+  hint = 'coordinator-1';
+  #responder: SessionResponder;
+  readonly #options: CoordinatorOptions;
+  readonly #faults = new Map<Call, Fault[]>();
+  readonly #pending = new Map<string, PendingSession>();
+  readonly #sessions = new Map<string, ResponderSession>();
+  readonly #inFlight = new Map<string, number>();
+
+  constructor(options: CoordinatorOptions) {
+    this.#options = options;
+    this.#responder = this.#responderUnder(options.roster);
+  }
+
+  /** Answers from now on under `roster`, as a coordinator that adopted it. */
+  adopt(roster: SessionRosterSnapshot): void {
+    this.#responder = this.#responderUnder(roster);
+  }
+
+  /** Queues `fault` for the next `call`. */
+  fault(call: Call, fault: Fault): void {
+    const queue = this.#faults.get(call) ?? [];
+    queue.push(fault);
+    this.#faults.set(call, queue);
+  }
+
+  /** Forgets every session, as a restart does. */
+  restart(): void {
+    this.#pending.clear();
+    this.#sessions.clear();
+  }
+
+  /** The sessions it holds open. */
+  get openSessions(): number {
+    return this.#sessions.size;
+  }
+
+  async responder(): Promise<CarrierAnswer<ResponderHint>> {
+    return this.#call<ResponderHint>('responder', async () => ({
+      kind: 'answer',
+      value: { id: this.hint },
+    }));
+  }
+
+  async open(hello: Uint8Array): Promise<CarrierAnswer<Uint8Array>> {
+    return this.#call<Uint8Array>('hello', async () => {
+      let pending: PendingSession;
+      try {
+        pending = await this.#responder.accept(hello);
+      } catch (error) {
+        if (error instanceof SessionRejection) return problem(400, error.reason);
+        throw error;
+      }
+      this.#pending.set(toHex(pending.sessionId), pending);
+      return { kind: 'answer', value: pending.accept };
+    });
+  }
+
+  async exchange(frame: Uint8Array): Promise<CarrierAnswer<Uint8Array | null>> {
+    const { header } = parseFrame(frame);
+    const id = toHex(header.sessionId);
+    const call: Call =
+      header.type === 'finish' ? 'finish' : header.type === 'close' ? 'close' : 'request';
+    return this.#call<Uint8Array | null>(call, async (garble) => {
+      if (header.type === 'finish') {
+        const pending = this.#pending.get(id);
+        if (!pending) return problem(404, 'session_unknown');
+        this.#pending.delete(id);
+        try {
+          this.#sessions.set(id, await pending.finish(frame));
+        } catch (error) {
+          if (error instanceof SessionRejection) return problem(400, error.reason);
+          throw error;
+        }
+        return { kind: 'answer', value: null };
+      }
+      const session = this.#sessions.get(id);
+      if (!session) return problem(404, 'session_unknown');
+      const inFlight = (this.#inFlight.get(id) ?? 0) + 1;
+      this.#inFlight.set(id, inFlight);
+      this.mostInFlight = Math.max(this.mostInFlight, inFlight);
+      try {
+        if (inFlight > 1) return problem(409, 'frame_refused');
+        let event;
+        try {
+          event = await session.open(frame);
+        } catch {
+          this.#sessions.delete(id);
+          return problem(400, 'frame_rejected');
+        }
+        if (event.kind === 'closed') {
+          this.#sessions.delete(id);
+          return { kind: 'answer', value: null };
+        }
+        this.requests.push(event.request.path);
+        const handle = this.#options.handle ?? echo;
+        const answer = await session.seal(handle(event.request));
+        if (garble) answer.set([(answer.at(-1) ?? 0) ^ 1], answer.length - 1);
+        return { kind: 'answer', value: answer };
+      } finally {
+        this.#inFlight.set(id, inFlight - 1);
+      }
+    });
+  }
+
+  /** Runs `carry` for `call` under its next fault, if any. */
+  async #call<T>(
+    call: Call,
+    carry: (garble: boolean) => Promise<CarrierAnswer<T>>,
+  ): Promise<CarrierAnswer<T>> {
+    const fault = this.#faults.get(call)?.shift();
+    if (fault?.kind === 'unsent') throw new RequestNotSent({ cause: new Error('refused') });
+    this.calls.push(call);
+    switch (fault?.kind) {
+      case 'refuse':
+        return problem(fault.status, fault.reason);
+      case 'close':
+        return this.#closeInstead(call);
+      case 'delay':
+        await fault.until;
+        break;
+    }
+    const answer = await carry(fault?.kind === 'garble');
+    if (fault?.kind === 'lost') throw new Error('connection reset');
+    // A 204 is only ever an exchange's answer.
+    if (fault?.kind === 'no_frame') return { kind: 'answer', value: null } as CarrierAnswer<T>;
+    return answer;
+  }
+
+  /** The coordinator's close of the one session it holds, in place of an answer. */
+  async #closeInstead<T>(call: Call): Promise<CarrierAnswer<T>> {
+    const [entry] = this.#sessions;
+    if (call !== 'request' || !entry) throw new Error('fake coordinator: nothing to close');
+    const [id, session] = entry;
+    this.#sessions.delete(id);
+    const close = await session.close();
+    return { kind: 'answer', value: close as T };
+  }
+
+  #responderUnder(roster: SessionRosterSnapshot): SessionResponder {
+    const { crypto, identity, clock } = this.#options;
+    return new SessionResponder({
+      crypto,
+      identity,
+      roster,
+      clock,
+      replayStore: new MemoryReplayStore(),
+    });
+  }
+}
+
+function echo(request: SessionRequest): SessionResponse {
+  return {
+    status: 200,
+    contentType: 'text/plain',
+    body: Uint8Array.from(request.path, (character) => character.charCodeAt(0)),
+  };
 }

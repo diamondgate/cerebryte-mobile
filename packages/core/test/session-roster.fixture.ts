@@ -6,7 +6,8 @@ import vector from '../../../spec/engine/session.json' with { type: 'json' };
 import { toBase64 } from '../src/bytes';
 import { contentHash, parseSignedObject } from '../src/protocol/signed-object';
 import { SignerDirectory } from '../src/protocol/signed-object-verifier';
-import type { SessionRosterSnapshot } from '../src/session/roster-port';
+import { ClientFailure } from '../src/session/client';
+import type { SessionRoster, SessionRosterSnapshot } from '../src/session/roster-port';
 import { nodeProvider } from './node-provider';
 import { type CompositeKey, bytes, compositeKey, uuid } from './signed-object.fixtures';
 
@@ -191,4 +192,41 @@ export async function throwawayRoster(): Promise<ThrowawayRoster> {
       ],
     },
   };
+}
+
+/**
+ * A SessionRoster over snapshots: fresh unless `stale`; refresh() adopts the next of `updates`,
+ * if any, and ends `stale` when the directory is `current`.
+ */
+export class FakeSessionRoster implements SessionRoster {
+  held: SessionRosterSnapshot;
+  /** The rosters refresh() adopts, one each time. */
+  readonly updates: SessionRosterSnapshot[] = [];
+  /** No checkpoint for the roster held is within the bound. */
+  stale = false;
+  /** The directory has a checkpoint within the bound for refresh() to adopt. */
+  current = true;
+  refreshes = 0;
+
+  constructor(held: SessionRosterSnapshot) {
+    this.held = held;
+  }
+
+  isFresh(): boolean {
+    return !this.stale;
+  }
+
+  async fresh(): Promise<SessionRosterSnapshot> {
+    if (!this.stale) return this.held;
+    await this.refresh();
+    if (this.stale) throw new ClientFailure({ kind: 'client_roster_stale' });
+    return this.held;
+  }
+
+  async refresh(): Promise<SessionRosterSnapshot> {
+    this.refreshes++;
+    this.held = this.updates.shift() ?? this.held;
+    if (this.current) this.stale = false;
+    return this.held;
+  }
 }

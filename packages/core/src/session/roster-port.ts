@@ -29,3 +29,24 @@ export interface SessionRosterSnapshot {
    */
   entryKey(id: string): string | undefined;
 }
+
+/**
+ * The roster the session client checks the coordinator against, kept current through the signed
+ * directory. It is fresh while a checkpoint for the roster held is within the bound the client
+ * holds itself to, and no session opens past it. Its methods reject with a ClientFailure.
+ */
+export interface SessionRoster {
+  /** Whether a checkpoint for the roster held is within the bound at `nowSeconds`. */
+  isFresh(nowSeconds: bigint): boolean;
+  /**
+   * The roster held, once fresh: as it is when it is, or after asking the directory for newer
+   * rosters and a newer checkpoint. Rejects with client_roster_stale when still past the bound.
+   */
+  fresh(): Promise<SessionRosterSnapshot>;
+  /**
+   * Asks the directory for the rosters after the newest held, adopts every roster and checkpoint
+   * delivered that verifies, and answers the roster held then. Rejects with client_roster_stale
+   * when none is held even then.
+   */
+  refresh(): Promise<SessionRosterSnapshot>;
+}
