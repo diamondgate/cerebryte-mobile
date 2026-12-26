@@ -3,7 +3,7 @@ import { requireNativeModule } from 'expo';
 import { createNativeCryptoProvider } from './provider';
 import type { CryptoNativeModule } from './provider';
 
-export { MAX_RANDOM_BYTES, UnsupportedError } from './provider';
+export { UnsupportedError } from './provider';
 export type { NativeCryptoProvider } from './provider';
 
 // Throws on import where the module is not linked, as in Expo Go: the app needs a development or

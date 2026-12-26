@@ -1,8 +1,11 @@
+import { MAX_RANDOM_BYTES } from '@cerebryte-mobile/core';
 import { describe, expect, it, vi } from 'vitest';
-import { createNativeCryptoProvider, MAX_RANDOM_BYTES, UnsupportedError } from './provider';
+import { createNativeCryptoProvider, UnsupportedError } from './provider';
 import type { CryptoNativeModule } from './provider';
 
 const filled = (length: number, value: number) => new Uint8Array(length).fill(value);
+/** Whether every byte is `value`; a boolean, so a failure does not print a megabyte. */
+const allBytes = (bytes: Uint8Array, value: number) => bytes.every((byte) => byte === value);
 
 /**
  * A stand-in for the native module that records its calls and answers with fixed bytes, unless an
@@ -81,14 +84,47 @@ describe.each([
 });
 
 describe('randomBytes', () => {
-  it.each([0, 1, 32, MAX_RANDOM_BYTES])("returns the native module's %i bytes", async (length) => {
+  /** The most bytes the adapter asks of the native module in one call. */
+  const CHUNK = 65_536;
+
+  it.each([
+    [1, [1]],
+    [32, [32]],
+    [CHUNK, [CHUNK]],
+    [CHUNK + 1, [CHUNK, 1]],
+    [3 * CHUNK + 5, [CHUNK, CHUNK, CHUNK, 5]],
+    [MAX_RANDOM_BYTES, Array<number>(16).fill(CHUNK)],
+  ])(
+    'returns %i bytes, asking the native module in chunks of at most 65536',
+    async (length, calls) => {
+      const { native, provider } = fakeNative();
+      const bytes = await provider.randomBytes(length);
+      expect(bytes.length).toBe(length);
+      expect(allBytes(bytes, 0xaa)).toBe(true);
+      expect(native.randomBytes.mock.calls.map(([size]) => size)).toEqual(calls);
+    },
+  );
+
+  it('returns no bytes for a length of 0 without calling the native module', async () => {
     const { native, provider } = fakeNative();
-    expect(await provider.randomBytes(length)).toEqual(filled(length, 0xaa));
-    expect(native.randomBytes).toHaveBeenCalledWith(length);
+    expect(await provider.randomBytes(0)).toEqual(new Uint8Array(0));
+    expect(native.randomBytes).not.toHaveBeenCalled();
   });
 
-  it('allows at most 65536 bytes a call, as WebCrypto getRandomValues does', () => {
-    expect(MAX_RANDOM_BYTES).toBe(65_536);
+  it('joins the chunks in the order the native module returns them', async () => {
+    let call = 0;
+    const { provider } = fakeNative({
+      randomBytes: async (size) => filled(size, ++call),
+    });
+    const bytes = await provider.randomBytes(2 * CHUNK + 2);
+    expect(bytes.length).toBe(2 * CHUNK + 2);
+    expect(allBytes(bytes.subarray(0, CHUNK), 1)).toBe(true);
+    expect(allBytes(bytes.subarray(CHUNK, 2 * CHUNK), 2)).toBe(true);
+    expect(allBytes(bytes.subarray(2 * CHUNK), 3)).toBe(true);
+  });
+
+  it("takes at most the contract's 1 MiB a call", () => {
+    expect(MAX_RANDOM_BYTES).toBe(1_048_576);
   });
 
   it.each([
@@ -116,6 +152,14 @@ describe('randomBytes', () => {
   ])('rejects a native answer that is %s', async (_label, answer) => {
     const { provider } = fakeNative({ randomBytes: async () => answer as Uint8Array });
     await expect(provider.randomBytes(32)).rejects.toThrow(TypeError);
+  });
+
+  it('rejects a wrong answer to any chunk, not just the first', async () => {
+    let call = 0;
+    const { provider } = fakeNative({
+      randomBytes: async (size) => filled(++call === 2 ? size - 1 : size, 0),
+    });
+    await expect(provider.randomBytes(CHUNK + 1)).rejects.toThrow(TypeError);
   });
 });
 

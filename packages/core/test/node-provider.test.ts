@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import vector from '../../../spec/engine/rfc10073-mldsa65-ecdsa-p256-sha512.json' with { type: 'json' };
 import { fromHex } from '../src/bytes';
+import { MAX_RANDOM_BYTES } from '../src/crypto/provider';
 import {
   derFromRaw,
   messageRepresentative,
@@ -355,6 +356,12 @@ describe('the Node provider signing', () => {
     }
     expect((await nodeProvider.randomBytes(0)).length).toBe(0);
     expect((await nodeProvider.randomBytes(65_537)).length).toBe(65_537);
+  });
+
+  it('takes at most 1 MiB of random bytes a call', async () => {
+    expect(MAX_RANDOM_BYTES).toBe(1_048_576);
+    expect((await nodeProvider.randomBytes(MAX_RANDOM_BYTES)).length).toBe(MAX_RANDOM_BYTES);
+    await expect(nodeProvider.randomBytes(MAX_RANDOM_BYTES + 1)).rejects.toThrow(RangeError);
   });
 });
 

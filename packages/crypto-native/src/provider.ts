@@ -3,24 +3,27 @@
 // Every other method fails closed: it rejects as unsupported, or resolves false where the
 // contract says it never rejects. This file imports nothing from Expo, so it is tested against a
 // fake native module.
-import { copyBytes } from '@cerebryte-mobile/core';
+import { copyBytes, MAX_RANDOM_BYTES } from '@cerebryte-mobile/core';
 import type { CryptoProvider } from '@cerebryte-mobile/core';
 
 /** The calls the adapter makes on the native module. */
 export interface CryptoNativeModule {
   sha256(data: Uint8Array): Promise<Uint8Array>;
   sha512(data: Uint8Array): Promise<Uint8Array>;
-  /** Rejects a length outside 0 to MAX_RANDOM_BYTES. */
+  /** Rejects a length that is not a whole number from 0 to 65536. */
   randomBytes(length: number): Promise<Uint8Array>;
-  /** Milliseconds from any origin on a monotonic clock that keeps counting while the device sleeps. */
+  /**
+   * Milliseconds from any origin on a monotonic clock that keeps counting while the device
+   * sleeps.
+   */
   elapsedMilliseconds(): number;
 }
 
 /**
- * The most bytes one `randomBytes` call returns, the limit WebCrypto's getRandomValues sets. The
- * native module holds calls to it too, so an absurd length is refused instead of exhausting memory.
+ * The most bytes the adapter asks of the native module in one call, the limit WebCrypto's
+ * getRandomValues sets. The native module refuses more, so a bad length cannot exhaust memory.
  */
-export const MAX_RANDOM_BYTES = 65_536;
+const NATIVE_RANDOM_CHUNK = 65_536;
 
 const SHA256_LENGTH = 32;
 const SHA512_LENGTH = 64;
@@ -80,7 +83,12 @@ export function createNativeCryptoProvider(native: CryptoNativeModule): NativeCr
       if (length > MAX_RANDOM_BYTES) {
         throw new RangeError(`randomBytes: length is over ${MAX_RANDOM_BYTES}`);
       }
-      return checkedBytes(await native.randomBytes(length), length, 'randomBytes');
+      const bytes = new Uint8Array(length);
+      for (let offset = 0; offset < length; offset += NATIVE_RANDOM_CHUNK) {
+        const size = Math.min(NATIVE_RANDOM_CHUNK, length - offset);
+        bytes.set(checkedBytes(await native.randomBytes(size), size, 'randomBytes'), offset);
+      }
+      return bytes;
     },
   };
 }

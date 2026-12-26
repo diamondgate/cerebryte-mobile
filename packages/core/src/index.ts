@@ -9,6 +9,7 @@ export {
   toHex,
   Writer,
 } from './bytes';
+export { MAX_RANDOM_BYTES } from './crypto/provider';
 export type {
   CryptoProvider,
   DecapsulationKeyPair,

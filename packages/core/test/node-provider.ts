@@ -3,6 +3,7 @@
 // Never exported from the package and never imported by production code; the app's provider is
 // native. Keys are generated per run, and private keys are not extractable.
 import { concatBytes, copyBytes, equalBytes } from '../src/bytes';
+import { MAX_RANDOM_BYTES } from '../src/crypto/provider';
 import type { CryptoProvider } from '../src/crypto/provider';
 
 // The core's TypeScript lib has no WebCrypto, so the provider describes the calls it makes.
@@ -148,6 +149,9 @@ export const nodeProvider: NodeProvider = {
   async randomBytes(length) {
     if (!Number.isSafeInteger(length) || length < 0) {
       throw new RangeError('randomBytes: length is not a non-negative integer');
+    }
+    if (length > MAX_RANDOM_BYTES) {
+      throw new RangeError(`randomBytes: length is over ${MAX_RANDOM_BYTES}`);
     }
     const bytes = new Uint8Array(length);
     for (let offset = 0; offset < length; offset += RANDOM_CHUNK) {

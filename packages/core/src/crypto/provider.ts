@@ -1,3 +1,6 @@
+/** The most bytes one `randomBytes` call returns: 1 MiB. */
+export const MAX_RANDOM_BYTES = 1_048_576;
+
 /**
  * The cryptography the core needs, supplied by each platform. No cryptography is first-party: HPKE,
  * X-Wing, the composite signatures, AES-GCM and the hashes come from the platform's library, and the
@@ -122,7 +125,10 @@ export interface CryptoProvider<SigningKey, DecapsulationKey> {
     additionalData: Uint8Array,
   ): Promise<Uint8Array>;
 
-  /** `length` cryptographically secure random bytes. */
+  /**
+   * `length` cryptographically secure random bytes, for a whole `length` from 0 to
+   * MAX_RANDOM_BYTES (1 MiB). Rejects any other length.
+   */
   randomBytes(length: number): Promise<Uint8Array>;
 }
 
