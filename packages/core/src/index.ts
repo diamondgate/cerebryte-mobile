@@ -75,3 +75,11 @@ export type {
   VerifierCrypto,
   VerifierPolicy,
 } from './protocol/signed-object-verifier';
+export {
+  FrameRejection,
+  frameRejectionReasons,
+  MAX_FRAME_LENGTH,
+  MAX_PAYLOAD,
+} from './session/frame';
+export type { FrameRejectionReason } from './session/frame';
+export type { SessionRequest, SessionResponse } from './session/message';
