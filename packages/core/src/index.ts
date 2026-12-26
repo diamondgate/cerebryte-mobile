@@ -18,23 +18,6 @@ export type {
   VectorCryptoProvider,
 } from './crypto/provider';
 export {
-  contentHash,
-  parseSignedObject,
-  signatureContext,
-  SignedObjectRejection,
-  signedObjectRejectionReasons,
-} from './protocol/signed-object';
-export type {
-  ProtocolVersion,
-  SignatureLabel,
-  SignatureRole,
-  SignatureSlot,
-  SignedObject,
-  SignedObjectHeader,
-  SignedObjectRejectionReason,
-  SignerReference,
-} from './protocol/signed-object';
-export {
   encodeSealBinding,
   openSealedBox,
   parseSealedBox,
@@ -56,6 +39,23 @@ export type {
   SealPurpose,
   SealRecipient,
 } from './protocol/sealed-box';
+export {
+  contentHash,
+  parseSignedObject,
+  signatureContext,
+  SignedObjectRejection,
+  signedObjectRejectionReasons,
+} from './protocol/signed-object';
+export type {
+  ProtocolVersion,
+  SignatureLabel,
+  SignatureRole,
+  SignatureSlot,
+  SignedObject,
+  SignedObjectHeader,
+  SignedObjectRejectionReason,
+  SignerReference,
+} from './protocol/signed-object';
 export { signSignedObject } from './protocol/signed-object-signer';
 export type {
   SignedObjectDraft,
@@ -75,6 +75,14 @@ export type {
   VerifierCrypto,
   VerifierPolicy,
 } from './protocol/signed-object-verifier';
+export { SessionFrameError, sessionEnds } from './session/channel';
+export type {
+  InitiatorEvent,
+  InitiatorSession,
+  SessionChannelInit,
+  SessionEnd,
+  SessionFrameFailure,
+} from './session/channel';
 export {
   FrameRejection,
   frameRejectionReasons,
