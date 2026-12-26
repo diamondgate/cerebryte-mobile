@@ -338,10 +338,14 @@ function decodeUtf8(bytes: Uint8Array): string {
   return text;
 }
 
-/** The type of a known member: a string, or bytes as canonical base64. */
-export type MemberKind = 'string' | 'bytes';
+/** A string; bytes, as canonical base64 in one; or an integer JavaScript holds exactly. */
+export type MemberKind = 'string' | 'bytes' | 'integer';
 
-type MemberValue<K extends MemberKind> = K extends 'bytes' ? Uint8Array<ArrayBuffer> : string;
+type MemberValue<K extends MemberKind> = K extends 'bytes'
+  ? Uint8Array<ArrayBuffer>
+  : K extends 'integer'
+    ? number
+    : string;
 
 export interface BodySchema<Required extends Record<string, MemberKind>> {
   /** Each must be present, not null, and of its kind. */
@@ -361,7 +365,8 @@ export type DecodedBody<Required extends Record<string, MemberKind>> = {
 /**
  * Decodes a signed body under the rules signed JSON has: the scan first, on the exact bytes; then
  * each known member, matched by its name with escapes resolved, which is malformed_body when it is
- * missing, null or of the wrong kind, bytes included that are not canonical base64; then any
+ * missing, null or of the wrong kind, bytes that are not canonical base64 and integers beyond
+ * 2^53 - 1 either way included; then any
  * other member, as the schema says. Throws StrictJsonBodyRejection.
  */
 export function decodeBody<Required extends Record<string, MemberKind>>(
@@ -382,9 +387,15 @@ export function decodeBody<Required extends Record<string, MemberKind>>(
   const parsed = parseObject(
     schema.unknown === 'ignored' ? keptMembers(body, members, new Set(known)) : body,
   );
-  const decoded: Record<string, string | Uint8Array> = {};
+  const decoded: Record<string, string | number | Uint8Array> = {};
   for (const name of known) {
     const value = Object.hasOwn(parsed, name) ? parsed[name] : undefined;
+    if (schema.required[name] === 'integer') {
+      // The scan took no fraction or exponent; one too large to hold exactly is refused. -0 is 0.
+      if (!Number.isSafeInteger(value)) throw new StrictJsonBodyRejection('malformed_body');
+      decoded[name] = (value as number) + 0;
+      continue;
+    }
     if (typeof value !== 'string') throw new StrictJsonBodyRejection('malformed_body');
     if (schema.required[name] === 'bytes') {
       const bytes = fromBase64Strict(value);

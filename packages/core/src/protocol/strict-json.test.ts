@@ -277,3 +277,36 @@ describe('decodeBody', () => {
     ]);
   });
 });
+
+describe('decodeBody, integer members', () => {
+  const INTEGER = { required: { count: 'integer' }, unknown: 'refused' } as const;
+  const decode = (text: string) => {
+    try {
+      return decodeBody(raw(text), INTEGER).count;
+    } catch (error) {
+      if (error instanceof StrictJsonBodyRejection) return error.reason;
+      throw error;
+    }
+  };
+
+  it('takes an integer JavaScript holds exactly, -0 as 0', () => {
+    expect(decode('{"count":0}')).toBe(0);
+    expect(decode('{"count":-7}')).toBe(-7);
+    expect(Object.is(decode('{"count":-0}'), 0)).toBe(true);
+    expect(decode(`{"count":${Number.MAX_SAFE_INTEGER}}`)).toBe(Number.MAX_SAFE_INTEGER);
+    expect(decode(`{"count":${Number.MIN_SAFE_INTEGER}}`)).toBe(Number.MIN_SAFE_INTEGER);
+  });
+
+  it('refuses one beyond 2^53 - 1, or of another kind, as malformed_body', () => {
+    for (const value of ['9007199254740992', '-9007199254740992', '1'.repeat(30), '"1"', 'null']) {
+      expect(decode(`{"count":${value}}`)).toBe('malformed_body');
+    }
+    expect(decode('{}')).toBe('malformed_body');
+    expect(decode('{"count":true}')).toBe('malformed_body');
+  });
+
+  it('refuses a fraction or an exponent in the scan', () => {
+    expect(decode('{"count":1.0}')).toBe('non_integer_number');
+    expect(decode('{"count":1e2}')).toBe('non_integer_number');
+  });
+});
