@@ -11,6 +11,7 @@ const SOURCE_DIRS = ['spec/vectors/', 'Tests/CerebryteProtocolTests/Resources/']
 // The vectors the core is tested against; a pin may add others but never drop one of these.
 const REQUIRED_SOURCES = [
   'Tests/CerebryteProtocolTests/Resources/rfc10073-mldsa65-ecdsa-p256-sha512.json',
+  'spec/vectors/clock-offset.json',
   'spec/vectors/prekey.json',
   'spec/vectors/roster.json',
   'spec/vectors/sealed-box.json',

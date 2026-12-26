@@ -29,6 +29,10 @@
     "xwing.json": {
       "source": "spec/vectors/xwing.json",
       "sha256": "ec79eb7cedbf4c34394891087b29a8c270cbae86cea1a97c45dd650ab7ddb326"
+    },
+    "clock-offset.json": {
+      "source": "spec/vectors/clock-offset.json",
+      "sha256": "d428b09ad47fe5fb3ec5f66e7d94e3163e2a2d4ed82d10cc49f1601742a2c428"
     }
   }
 }

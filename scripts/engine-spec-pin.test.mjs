@@ -10,6 +10,7 @@ const COMMIT = '7ad0dddac83e52f92b203019face30a1f6dc1553';
 const VECTOR = '{"cases":[]}\n';
 const REQUIRED = [
   'Tests/CerebryteProtocolTests/Resources/rfc10073-mldsa65-ecdsa-p256-sha512.json',
+  'spec/vectors/clock-offset.json',
   'spec/vectors/prekey.json',
   'spec/vectors/roster.json',
   'spec/vectors/sealed-box.json',
