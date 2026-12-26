@@ -26,6 +26,7 @@ import {
   encodeSessionRequest,
   encodeSessionResponse,
 } from './message';
+import { Mutex } from './mutex';
 
 /** How a session ended; stable, and used as log and metric labels. */
 export const sessionEnds = [
@@ -101,17 +102,6 @@ export const FRAME_LIMIT = 2 ** 32;
 
 type Role = 'initiator' | 'responder';
 const CLOSED = Symbol('closed');
-
-/** Runs tasks one at a time, in the order they are given. */
-class Mutex {
-  #tail: Promise<unknown> = Promise.resolve();
-
-  run<T>(task: () => Promise<T>): Promise<T> {
-    const result = this.#tail.then(task);
-    this.#tail = result.catch(() => undefined);
-    return result;
-  }
-}
 
 /**
  * One side of an open session. The initiator seals requests and opens responses; the responder

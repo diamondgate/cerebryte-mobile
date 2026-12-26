@@ -561,7 +561,7 @@ async function replayStoreCall(call: () => Promise<boolean>): Promise<boolean> {
  * the earliest time, so nothing is yet valid, as in the engine. A clock that answers anything but a
  * number is the setup's fault, a TypeError.
  */
-function wholeSeconds(milliseconds: number): bigint {
+export function wholeSeconds(milliseconds: number): bigint {
   if (typeof milliseconds !== 'number') {
     throw new TypeError('verifier clock: now() is not a number');
   }

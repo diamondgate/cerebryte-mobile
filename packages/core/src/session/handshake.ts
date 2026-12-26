@@ -5,7 +5,19 @@
 // bytes, and every hash goes through the platform's CryptoProvider.
 import { concatBytes, toBase64, Writer } from '../bytes';
 import type { CryptoProvider } from '../crypto/provider';
-import { isTokenString, signedObjectRejectionReasons } from '../protocol/signed-object';
+import {
+  isTokenString,
+  SignedObjectRejection,
+  signedObjectRejectionReasons,
+} from '../protocol/signed-object';
+import {
+  type CheckedObject,
+  type ReplayStore,
+  type VerifierClock,
+  type VerifierCrypto,
+  checkSignedObject,
+  SignedObjectVerifier,
+} from '../protocol/signed-object-verifier';
 import {
   type BodySchema,
   type DecodedBody,
@@ -14,6 +26,7 @@ import {
   strictJsonBodyReasons,
 } from '../protocol/strict-json';
 import { frameRejectionReasons, SESSION_ID_LENGTH } from './frame';
+import type { SessionRosterSnapshot } from './roster-port';
 
 /** The audience of a hello and a finish; an accept is addressed to the initiator's roster id. */
 export const HANDSHAKE_AUDIENCE = 'coordinator';
@@ -161,4 +174,75 @@ export async function transcriptHash(
 export function sessionIdOf(helloHash: Uint8Array): Uint8Array<ArrayBuffer> {
   if (helloHash.length !== 32) throw new RangeError('session id: the hello hash is not 32 bytes');
   return new Uint8Array(helloHash.subarray(0, SESSION_ID_LENGTH));
+}
+
+/** A replay store for checks that skip replay, which never read it: any call fails closed. */
+const NO_REPLAY_STORE: ReplayStore = {
+  contains: () => Promise.reject(new Error('handshake: this check reads no replay store')),
+  insert: () => Promise.reject(new Error('handshake: this check records nothing')),
+};
+
+/**
+ * Checks handshake messages against one party's roster with every check of signed-object.md, as
+ * the engine's HandshakeVerifier: the roster's fleet and suite floor, the handshake's lifetimes,
+ * and an epoch floor of the roster's own epoch.
+ */
+export class HandshakeVerifier {
+  readonly verifier: SignedObjectVerifier;
+  readonly #roster: SessionRosterSnapshot;
+
+  /** `replayStore` only for the hello, which is recorded; the accept and the finish are not. */
+  constructor(
+    crypto: VerifierCrypto,
+    roster: SessionRosterSnapshot,
+    clock: VerifierClock,
+    audience: string,
+    replayStore: ReplayStore = NO_REPLAY_STORE,
+  ) {
+    this.#roster = roster;
+    this.verifier = new SignedObjectVerifier(
+      crypto,
+      {
+        fleetId: roster.fleetId,
+        audiences: [audience],
+        minimumSuite: roster.minimumSuite,
+        maximumLifetimes: HANDSHAKE_MAXIMUM_LIFETIMES,
+      },
+      clock,
+      replayStore,
+    );
+  }
+
+  /**
+   * Every signed-object check of `encoded` as `objectType`, replay included when asked; a refusal
+   * is a SessionRejection of the signed-object reason.
+   */
+  async check(
+    encoded: Uint8Array,
+    objectType: 'session-hello' | 'session-accept' | 'session-finish',
+    replay: 'check' | 'skip',
+  ): Promise<CheckedObject> {
+    const { epoch, highestEpochSeen } = this.#roster;
+    try {
+      return await checkSignedObject(
+        this.verifier,
+        encoded,
+        {
+          expectedObjectType: objectType,
+          signers: this.#roster.signers,
+          highestEpochSeen: highestEpochSeen > epoch ? highestEpochSeen : epoch,
+        },
+        { replay, allowOwnVerifierType: true },
+      );
+    } catch (error) {
+      throw asSessionRejection(error);
+    }
+  }
+}
+
+/** A SignedObjectRejection as the SessionRejection of its reason; anything else as it is. */
+export function asSessionRejection(error: unknown): unknown {
+  return error instanceof SignedObjectRejection
+    ? new SessionRejection(error.reason, { cause: error })
+    : error;
 }
