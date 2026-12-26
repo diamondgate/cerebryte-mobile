@@ -9,6 +9,8 @@ It exports:
 
 Bytes cross the bridge as copies: a `Uint8Array` arrives natively as `Data` (iOS) or `ByteArray` (Android), and those return to JavaScript as a new `Uint8Array`. The adapter checks every argument against the contract's bounds before the native call, and checks each answer's type and length after it. The native side checks again: it takes the random length as a JavaScript number and refuses NaN, infinities, fractions and anything outside 0 to 65536, so a bad length cannot trap, truncate or exhaust memory.
 
+**Do not wire `nativeCryptoProvider` into any app path until `verify` is native.** Until then `verify`, `checkPublicKey` and `checkEncapsulationKey` resolve false for every input, so every signature and key would be refused.
+
 ## Needs a development build
 
 The module is native code, so Expo Go cannot load it: importing the package there throws. Run the app as a development build, made with `npx expo prebuild` or `npx expo run:ios` / `npx expo run:android` from `apps/mobile`.
