@@ -925,3 +925,96 @@ describe('SessionClient.send, a resend of the same bytes', () => {
     );
   });
 });
+
+describe('SessionClient, what the coordinator says is never shown as it is', () => {
+  it.each([
+    ['a line break', 'coordinator\n[INFO] forged', 'coordinator\\u000a[INFO] forged'],
+    ['an escape and a backslash', 'a\u001b[2J\\b c', 'a\\u001b[2J\\u005cb c'],
+    ['non-ASCII', 'coordinatør', 'coordinat\\u00f8r'],
+    ['more than 64 code units', `x ${'y'.repeat(70)}`, `x ${'y'.repeat(62)}...`],
+  ])('escapes a hinted responder with %s', async (_, hint, shown) => {
+    const { client, coordinator } = setup();
+    coordinator.hint = hint;
+    const failure = await failureOf(client.send(request('/')));
+    expect(failure.detail).toEqual({ kind: 'responder_not_routing', responder: shown });
+    expect(failure.message).toBe('session client: responder_not_routing');
+  });
+
+  it('shows a token as it is', async () => {
+    const { client, coordinator } = setup();
+    coordinator.hint = 'mac-1';
+    expect((await failureOf(client.send(request('/')))).detail).toEqual({
+      kind: 'responder_not_routing',
+      responder: 'mac-1',
+    });
+  });
+});
+
+describe('SessionClient, failures from outside the protocol', () => {
+  it('wraps an error the roster port throws as internal_error, keeping it as the cause', async () => {
+    const { client, coordinator, roster } = setup();
+    const broken = new TypeError('roster store failed');
+    roster.fresh = async () => {
+      throw broken;
+    };
+    const failure = await failureOf(client.send(request('/')));
+    expect(failure.reason).toBe('internal_error');
+    expect(failure.cause).toBe(broken);
+    expect(coordinator.calls).toEqual([]);
+  });
+
+  it('wraps a provider fault in the accept, releasing Ki', async () => {
+    const fault = new Error('library fault');
+    const crypto: VectorProvider = {
+      ...vectorProvider,
+      checkEncapsulationKey: async () => {
+        throw fault;
+      },
+    };
+    const { client, counts } = setup({ crypto });
+    const failure = await failureOf(client.send(request('/')));
+    expect(failure.reason).toBe('internal_error');
+    expect(failure.cause).toBe(fault);
+    expectReleased(counts);
+  });
+
+  it('keeps the original failure when Ki fails to release', async () => {
+    const crypto: VectorProvider = {
+      ...vectorProvider,
+      releaseDecapsulationKey: async () => {
+        throw new Error('release fault');
+      },
+    };
+    const { client, coordinator } = setup({ crypto });
+    coordinator.fault('hello', { kind: 'refuse', status: 403, reason: 'not_authorized' });
+    expect((await failureOf(client.send(request('/')))).reason).toBe('not_authorized');
+    coordinator.fault('hello', { kind: 'unsent' });
+    expect((await failureOf(client.send(request('/')))).reason).toBe('coordinator_unreachable');
+    const newer = { ...fleet.document, version: 2 };
+    coordinator.adopt(snapshotOf(newer));
+    expect((await failureOf(client.send(request('/')))).reason).toBe('roster_stale');
+  });
+
+  it('wraps an error in resumed() as internal_error', async () => {
+    const { client, roster, clock } = setup({ maxAgeSeconds: 3600 });
+    await client.send(request('/first'));
+    clock.advance(3_600_000);
+    const broken = new RangeError('roster store failed');
+    roster.fresh = async () => {
+      throw broken;
+    };
+    const failure = await failureOf(client.resumed());
+    expect(failure.reason).toBe('internal_error');
+    expect(failure.cause).toBe(broken);
+  });
+
+  it('wraps an internal error of a resend as outcome_unknown', async () => {
+    const { client, roster } = setup();
+    roster.fresh = async () => {
+      throw new TypeError('roster store failed');
+    };
+    const failure = await failureOf(client.send(request('/'), { resend: true }));
+    if (failure.detail.kind !== 'outcome_unknown') throw new Error('not outcome_unknown');
+    expect(failure.detail.failure.reason).toBe('internal_error');
+  });
+});

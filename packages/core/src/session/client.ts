@@ -10,6 +10,7 @@
 // a session is persisted.
 import { toHex } from '../bytes';
 import type { CryptoProvider } from '../crypto/provider';
+import { isTokenString } from '../protocol/signed-object';
 import { wholeSeconds } from '../protocol/signed-object-verifier';
 import {
   type CarrierAnswer,
@@ -75,7 +76,10 @@ export type ClientFailureDetail =
   | { readonly kind: 'client_roster_stale' }
   /**
    * The responder the coordinator names does not hold node.route in the client's roster, even
-   * after asking the directory; nothing was sent to it. Its id is the coordinator's word.
+   * after asking the directory; nothing was sent to it. Its id is the coordinator's word: as it was
+   * sent when it is a token, printable ASCII without spaces of at most 255 characters; otherwise its
+   * first 64 UTF-16 code units with each outside printable ASCII, and each backslash, as \uXXXX,
+   * then "..." if cut. Nothing the coordinator sends can forge a log line through it.
    */
   | { readonly kind: 'responder_not_routing'; readonly responder: string }
   /** The handshake was refused here, or could not be made. */
@@ -88,6 +92,12 @@ export type ClientFailureDetail =
   | { readonly kind: 'refused'; readonly problem: CoordinatorProblem }
   /** No answer the API defines came back, and nothing of a request frame can have left. */
   | { readonly kind: 'coordinator_unreachable' }
+  /**
+   * Something the client depends on failed outside the protocol: the crypto provider, the roster
+   * port or the clock threw what none of them should. The original error is its cause. It is
+   * never thrown once a request frame may have left: that is outcome_unknown.
+   */
+  | { readonly kind: 'internal_error' }
   /**
    * A request frame left the client and no authenticated response came back, for the failure
    * wrapped: the request may or may not have been carried out, and nothing outside the session can
@@ -214,6 +224,29 @@ type Exchanged =
 
 const failure = (detail: ClientFailureDetail, cause?: unknown) =>
   new ClientFailure(detail, cause === undefined ? {} : { cause });
+/** `error` as a ClientFailure: itself, or internal_error with it as the cause. */
+const clientFailure = (error: unknown) =>
+  error instanceof ClientFailure ? error : failure({ kind: 'internal_error' }, error);
+
+/** Releases Ki; a provider that fails to is not the failure being reported. */
+const released = (initiator: { release(): Promise<void> }) =>
+  initiator.release().catch(() => undefined);
+
+/**
+ * A roster id the coordinator named, safe to log: a token as it is; anything else cut to 64 code
+ * units, each outside printable ASCII, and each backslash, escaped as \uXXXX.
+ */
+function shownId(id: string): string {
+  if (isTokenString(id as unknown)) return id;
+  const escaped = Array.from({ length: Math.min(id.length, 64) }, (_, index) => {
+    const unit = id.charCodeAt(index);
+    return unit >= 0x20 && unit <= 0x7e && unit !== 0x5c
+      ? String.fromCharCode(unit)
+      : `\\u${unit.toString(16).padStart(4, '0')}`;
+  }).join('');
+  return id.length > 64 ? `${escaped}...` : escaped;
+}
+
 const outcomeUnknown = (inner: ClientFailure) =>
   failure({ kind: 'outcome_unknown', failure: inner, retry: null }, inner);
 
@@ -299,8 +332,8 @@ export class SessionClient<SigningKey, DecapsulationKey> {
         if (!refusal || isRosterChanged(refusal)) return response;
         throw outcomeUnknown(refused(refusal));
       } catch (error) {
-        if (!resend || !(error instanceof ClientFailure)) throw error;
-        throw resendFailure(error);
+        const thrown = clientFailure(error);
+        throw resend ? resendFailure(thrown) : thrown;
       }
     });
   }
@@ -317,7 +350,11 @@ export class SessionClient<SigningKey, DecapsulationKey> {
   async resumed(): Promise<void> {
     const current = this.#current;
     if (this.#turn.busy || this.#closed || !current || !this.#isExpiring(current)) return;
-    await this.#turn.run(() => this.#openSession());
+    await this.#turn.run(async () => {
+      await this.#openSession().catch((error: unknown) => {
+        throw clientFailure(error);
+      });
+    });
   }
 
   /** Sends close for the open session, if any, and ends the client: every later call is refused. */
@@ -325,7 +362,11 @@ export class SessionClient<SigningKey, DecapsulationKey> {
     return this.#turn.run(async () => {
       if (this.#closed) return;
       this.#closed = true;
-      if (this.#current) await this.#end(this.#current, 'closed', true);
+      if (this.#current) {
+        await this.#end(this.#current, 'closed', true).catch((error: unknown) => {
+          throw clientFailure(error);
+        });
+      }
     });
   }
 
@@ -425,11 +466,11 @@ export class SessionClient<SigningKey, DecapsulationKey> {
       try {
         answer = await carrier.open(initiator.hello);
       } catch (cause) {
-        await initiator.release();
+        await released(initiator);
         throw unreachable(cause);
       }
       if (answer.kind === 'refused') {
-        await initiator.release();
+        await released(initiator);
         if (answer.problem.reason !== 'stale_epoch' || caughtUp) throw refused(answer.problem);
       } else {
         const accepted = await this.#accept(initiator, answer.value, caughtUp);
@@ -472,7 +513,7 @@ export class SessionClient<SigningKey, DecapsulationKey> {
     if (!routing.holdsNodeRoute(responder, this.#now())) {
       routing = await roster.refresh();
       if (!routing.holdsNodeRoute(responder, this.#now())) {
-        throw failure({ kind: 'responder_not_routing', responder });
+        throw failure({ kind: 'responder_not_routing', responder: shownId(responder) });
       }
     }
     if (!roster.isFresh(this.#now())) throw failure({ kind: 'client_roster_stale' });
@@ -506,7 +547,7 @@ export class SessionClient<SigningKey, DecapsulationKey> {
     try {
       return await initiator.accept(accept);
     } catch (error) {
-      await initiator.release();
+      await released(initiator);
       if (!(error instanceof SessionRejection)) throw error;
       if (error.reason === 'roster_stale' && !caughtUp) return null;
       throw failure({ kind: 'handshake', reason: error.reason }, error);
