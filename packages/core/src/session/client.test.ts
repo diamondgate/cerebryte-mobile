@@ -288,7 +288,7 @@ describe('SessionClient, opening', () => {
 
   it('shakes hands once more when the finish finds its pending session gone', async () => {
     const { client, coordinator, counts } = setup();
-    coordinator.fault('finish', { kind: 'refuse', status: 404, reason: 'session_unknown' });
+    coordinator.fault('finish', { kind: 'refuse', status: 401, reason: 'session_unknown' });
     await client.send(request('/'));
     expect(coordinator.calls).toEqual([...OPENING, ...OPENING, 'request']);
     expectReleased(counts, 1);
@@ -297,7 +297,7 @@ describe('SessionClient, opening', () => {
   it('refuses a finish answered session_unknown twice', async () => {
     const { client, coordinator, counts } = setup();
     for (let i = 0; i < 2; i++) {
-      coordinator.fault('finish', { kind: 'refuse', status: 404, reason: 'session_unknown' });
+      coordinator.fault('finish', { kind: 'refuse', status: 401, reason: 'session_unknown' });
     }
     expect((await failureOf(client.send(request('/')))).reason).toBe('session_unknown');
     expect(coordinator.calls).toEqual([...OPENING, ...OPENING]);
@@ -470,7 +470,7 @@ describe('SessionClient, outcomes: a request is never sent again', () => {
     [
       'a refusal as session_unknown',
       {
-        fault: { kind: 'refuse', status: 404, reason: 'session_unknown' },
+        fault: { kind: 'refuse', status: 401, reason: 'session_unknown' },
         failure: { reason: 'outcome_unknown', retry: 'same-bytes' },
         end: 'session_unknown',
         carried: false,
@@ -1016,5 +1016,22 @@ describe('SessionClient, failures from outside the protocol', () => {
     const failure = await failureOf(client.send(request('/'), { resend: true }));
     if (failure.detail.kind !== 'outcome_unknown') throw new Error('not outcome_unknown');
     expect(failure.detail.failure.reason).toBe('internal_error');
+  });
+});
+
+describe('SessionClient, a coordinator that restarted', () => {
+  it('reads its 401 session_unknown as outcome_unknown, the same bytes allowed again', async () => {
+    const { client, coordinator, ended } = setup();
+    await client.send(request('/before'));
+    coordinator.restart();
+    const failure = await failureOf(client.send(request('/once')));
+    expect(failure.detail).toMatchObject({ kind: 'outcome_unknown', retry: 'same-bytes' });
+    if (failure.detail.kind !== 'outcome_unknown') throw new Error('not outcome_unknown');
+    expect(failure.detail.failure.detail).toEqual({
+      kind: 'refused',
+      problem: { status: 401, reason: 'session_unknown' },
+    });
+    expect(ended.map((session) => session.reason)).toEqual(['session_unknown']);
+    expect(coordinator.requests).toEqual(['/before']);
   });
 });

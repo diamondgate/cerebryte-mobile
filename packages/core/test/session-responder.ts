@@ -414,7 +414,7 @@ export class FakeCoordinator implements SessionCarrier {
     return this.#call<Uint8Array | null>(call, async (garble) => {
       if (header.type === 'finish') {
         const pending = this.#pending.get(id);
-        if (!pending) return problem(404, 'session_unknown');
+        if (!pending) return problem(401, 'session_unknown');
         this.#pending.delete(id);
         try {
           this.#sessions.set(id, await pending.finish(frame));
@@ -425,7 +425,7 @@ export class FakeCoordinator implements SessionCarrier {
         return { kind: 'answer', value: null };
       }
       const session = this.#sessions.get(id);
-      if (!session) return problem(404, 'session_unknown');
+      if (!session) return problem(401, 'session_unknown');
       const inFlight = (this.#inFlight.get(id) ?? 0) + 1;
       this.#inFlight.set(id, inFlight);
       this.mostInFlight = Math.max(this.mostInFlight, inFlight);
