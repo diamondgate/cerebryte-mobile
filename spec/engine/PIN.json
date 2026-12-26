@@ -1,6 +1,6 @@
 {
   "repository": "diamondgate/cerebryte",
-  "commit": "0ce5093a3e97325eeea577195ac24025d36f00a2",
+  "commit": "be3bb0ee21fca2cd62829c4b853d2ac7f31a1d1a",
   "files": {
     "rfc10073-mldsa65-ecdsa-p256-sha512.json": {
       "source": "Tests/CerebryteProtocolTests/Resources/rfc10073-mldsa65-ecdsa-p256-sha512.json",
@@ -12,7 +12,7 @@
     },
     "session.json": {
       "source": "spec/vectors/session.json",
-      "sha256": "c113ffd143af8dd9fa787c2a3733ecb7e3282bd767f474b06dd2de4321249eb7"
+      "sha256": "969a5ac446b1224f8dd359e758ade8586d0e2574db7e70cffb1a5c3f741fa605"
     },
     "sealed-box.json": {
       "source": "spec/vectors/sealed-box.json",
@@ -20,7 +20,7 @@
     },
     "roster.json": {
       "source": "spec/vectors/roster.json",
-      "sha256": "b000c55e4e975ab5a67c3ebd8461176156de37de76032ea05b63e800b5ceda43"
+      "sha256": "bbccd496d05e0c29a64bdabadfc670cd09ced336d3bc51684427049cda006fa7"
     },
     "prekey.json": {
       "source": "spec/vectors/prekey.json",
@@ -29,6 +29,10 @@
     "xwing.json": {
       "source": "spec/vectors/xwing.json",
       "sha256": "ec79eb7cedbf4c34394891087b29a8c270cbae86cea1a97c45dd650ab7ddb326"
+    },
+    "clock-offset.json": {
+      "source": "spec/vectors/clock-offset.json",
+      "sha256": "d428b09ad47fe5fb3ec5f66e7d94e3163e2a2d4ed82d10cc49f1601742a2c428"
     }
   }
 }
