@@ -39,7 +39,12 @@ for (const { message, request, response } of steps) {
 }
 
 const text = (value: string) => Uint8Array.from(value, (c) => c.charCodeAt(0));
-const REQUEST: SessionRequest = { method: 'GET', path: '/jobs', contentType: null, body: new Uint8Array(0) };
+const REQUEST: SessionRequest = {
+  method: 'GET',
+  path: '/jobs',
+  contentType: null,
+  body: new Uint8Array(0),
+};
 const RESPONSE: SessionResponse = {
   status: 200,
   contentType: 'application/json',
@@ -126,7 +131,12 @@ describe('encodeSessionRequest and decodeSessionRequest', () => {
   });
 
   it('refuses fields of the wrong type', () => {
-    for (const change of [{ method: 1 }, { path: null }, { body: [1] }, { contentType: undefined }]) {
+    for (const change of [
+      { method: 1 },
+      { path: null },
+      { body: [1] },
+      { contentType: undefined },
+    ]) {
       expect(() => encodeSessionRequest({ ...REQUEST, ...change } as never)).toThrow(TypeError);
     }
   });
@@ -170,9 +180,7 @@ describe('encodeSessionResponse and decodeSessionResponse', () => {
   });
 
   it('refuses a status that is not a number', () => {
-    expect(() => encodeSessionResponse({ ...RESPONSE, status: '200' } as never)).toThrow(
-      TypeError,
-    );
+    expect(() => encodeSessionResponse({ ...RESPONSE, status: '200' } as never)).toThrow(TypeError);
   });
 
   it('decodes a path of megabytes', () => {

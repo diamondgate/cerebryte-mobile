@@ -87,7 +87,10 @@ describe('parseFrame', () => {
     ['type 0', rawFrame(0, [CIPHERTEXT])],
     ['type 5', rawFrame(5, [CIPHERTEXT])],
     ['a finish without an encapsulation', rawFrame(1, [CIPHERTEXT])],
-    ['a finish with a 1119-byte encapsulation', rawFrame(1, [ENCAPSULATION.subarray(1), CIPHERTEXT])],
+    [
+      'a finish with a 1119-byte encapsulation',
+      rawFrame(1, [ENCAPSULATION.subarray(1), CIPHERTEXT]),
+    ],
     ['a request with an encapsulation', rawFrame(2, [ENCAPSULATION, CIPHERTEXT])],
     ['a close with an encapsulation', rawFrame(4, [ENCAPSULATION, CIPHERTEXT])],
     ['an empty ciphertext', rawFrame(2, [new Uint8Array(0)])],

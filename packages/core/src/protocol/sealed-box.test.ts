@@ -66,7 +66,9 @@ describe('encodeSealBinding', () => {
     ].map((binding) => toHex(encodeSealBinding(binding) ?? new Uint8Array(0)));
     expect(new Set(encodings).size).toBe(encodings.length);
     // short("cerebryte/v1/seal/enrollment-request"): 36 bytes.
-    expect(encodings[1]).toMatch(/^246365726562727974652f76312f7365616c2f656e726f6c6c6d656e742d72657175657374/);
+    expect(encodings[1]).toMatch(
+      /^246365726562727974652f76312f7365616c2f656e726f6c6c6d656e742d72657175657374/,
+    );
     expect(encodings[3]).toBe(
       toHex(
         concatBytes(
@@ -198,7 +200,8 @@ describe('sealed-box vectors', () => {
       privateKey: async (prekeyId) => {
         if (opening.holds_prekey === false) return null;
         const prekey = opener.prekeys.find(
-          (entry) => entry.node === opening.recipient && toHex(uuid(entry.prekey_id)) === toHex(prekeyId),
+          (entry) =>
+            entry.node === opening.recipient && toHex(uuid(entry.prekey_id)) === toHex(prekeyId),
         );
         if (!prekey) return null;
         return keyFor(prekey.seed);
@@ -296,9 +299,17 @@ function openAs(box: Uint8Array, nodeId: string, privateKey: XWingKey, binding =
 
 describe('sealBox', () => {
   it.each([1, 2, 16])('seals to %d recipients, each of which opens it', async (count) => {
-    const ids = Array.from({ length: count }, (_, index) => `node-${String(index).padStart(2, '0')}`);
+    const ids = Array.from(
+      { length: count },
+      (_, index) => `node-${String(index).padStart(2, '0')}`,
+    );
     const nodes = await recipients(ids);
-    const box = await sealBox(vectorProvider, PAYLOAD, nodes.map((node) => node.recipient), BINDING);
+    const box = await sealBox(
+      vectorProvider,
+      PAYLOAD,
+      nodes.map((node) => node.recipient),
+      BINDING,
+    );
     for (const node of nodes) {
       expect(await openAs(box, node.recipient.nodeId, node.privateKey)).toEqual(PAYLOAD);
     }
@@ -306,7 +317,12 @@ describe('sealBox', () => {
 
   it('lists recipients in ascending byte order of id, whatever order they come in', async () => {
     const nodes = await recipients(['node-b', 'node-Z', 'node-a', 'node-1']);
-    const box = await sealBox(vectorProvider, PAYLOAD, nodes.map((node) => node.recipient), BINDING);
+    const box = await sealBox(
+      vectorProvider,
+      PAYLOAD,
+      nodes.map((node) => node.recipient),
+      BINDING,
+    );
     const parsedBox = parseSealedBox(box);
     expect(parsedBox.recipients.map((recipient) => recipient.nodeId)).toEqual([
       'node-1',
@@ -363,16 +379,22 @@ describe('sealBox', () => {
 
     it('refuses 17 recipients', async () => {
       const nodes = await recipients(Array.from({ length: 17 }, (_, index) => `node-${index}`));
-      expect(await refusal(PAYLOAD, nodes.map((node) => node.recipient))).toBe(
-        'too_many_recipients',
-      );
+      expect(
+        await refusal(
+          PAYLOAD,
+          nodes.map((node) => node.recipient),
+        ),
+      ).toBe('too_many_recipients');
     });
 
     it('refuses two prekeys of one node', async () => {
       const nodes = await recipients(['node-00', 'node-01', 'node-00']);
-      expect(await refusal(PAYLOAD, nodes.map((node) => node.recipient))).toBe(
-        'duplicate_recipient',
-      );
+      expect(
+        await refusal(
+          PAYLOAD,
+          nodes.map((node) => node.recipient),
+        ),
+      ).toBe('duplicate_recipient');
     });
 
     it('refuses a payload too large for the content length, before anything else', async () => {
@@ -391,16 +413,25 @@ describe('sealBox', () => {
     ])('refuses a binding with %s', async (_, change) => {
       const nodes = await recipients(['node-00']);
       const binding = { ...BINDING, ...change } as unknown as SealBinding;
-      expect(await refusal(PAYLOAD, nodes.map((node) => node.recipient), binding)).toBe(
-        'invalid_binding',
-      );
+      expect(
+        await refusal(
+          PAYLOAD,
+          nodes.map((node) => node.recipient),
+          binding,
+        ),
+      ).toBe('invalid_binding');
     });
 
     it.each([['node 1'], ['node\u007f'], [''], ['n'.repeat(256)], ['nöde']])(
       'refuses the recipient id %j as sealing_failed',
       async (id) => {
         const nodes = await recipients([id]);
-        expect(await refusal(PAYLOAD, nodes.map((node) => node.recipient))).toBe('sealing_failed');
+        expect(
+          await refusal(
+            PAYLOAD,
+            nodes.map((node) => node.recipient),
+          ),
+        ).toBe('sealing_failed');
       },
     );
 
@@ -422,9 +453,14 @@ describe('sealBox', () => {
             throw new Error('library fault');
           },
         };
-        expect(await refusal(PAYLOAD, nodes.map((node) => node.recipient), BINDING, failing)).toBe(
-          'sealing_failed',
-        );
+        expect(
+          await refusal(
+            PAYLOAD,
+            nodes.map((node) => node.recipient),
+            BINDING,
+            failing,
+          ),
+        ).toBe('sealing_failed');
       },
     );
 
@@ -432,15 +468,27 @@ describe('sealBox', () => {
       const nodes = await recipients(['node 1', 'node 1']);
       const many = await recipients(Array.from({ length: 17 }, () => 'node 1'));
       const bad = { ...BINDING, purpose: 'other' } as unknown as SealBinding;
-      expect(await refusal(PAYLOAD, many.map((node) => node.recipient), bad)).toBe(
-        'too_many_recipients',
-      );
-      expect(await refusal(PAYLOAD, nodes.map((node) => node.recipient), bad)).toBe(
-        'duplicate_recipient',
-      );
-      expect(await refusal(PAYLOAD, nodes.slice(0, 1).map((node) => node.recipient), bad)).toBe(
-        'sealing_failed',
-      );
+      expect(
+        await refusal(
+          PAYLOAD,
+          many.map((node) => node.recipient),
+          bad,
+        ),
+      ).toBe('too_many_recipients');
+      expect(
+        await refusal(
+          PAYLOAD,
+          nodes.map((node) => node.recipient),
+          bad,
+        ),
+      ).toBe('duplicate_recipient');
+      expect(
+        await refusal(
+          PAYLOAD,
+          nodes.slice(0, 1).map((node) => node.recipient),
+          bad,
+        ),
+      ).toBe('sealing_failed');
     });
 
     it('covers every sealing reason', () => {
@@ -464,7 +512,12 @@ describe('sealBox', () => {
         sealBox(vectorProvider, PAYLOAD, node.recipient as unknown as SealRecipient[], BINDING),
       ).rejects.toThrow(TypeError);
       await expect(
-        sealBox(vectorProvider, PAYLOAD, [{ ...node.recipient, prekeyId: new Uint8Array(15) }], BINDING),
+        sealBox(
+          vectorProvider,
+          PAYLOAD,
+          [{ ...node.recipient, prekeyId: new Uint8Array(15) }],
+          BINDING,
+        ),
       ).rejects.toThrow(RangeError);
     });
   });
@@ -492,7 +545,12 @@ describe('sealing and opening release every HPKE context', () => {
         };
       },
     };
-    const box = await sealBox(counting, PAYLOAD, nodes.map((node) => node.recipient), BINDING);
+    const box = await sealBox(
+      counting,
+      PAYLOAD,
+      nodes.map((node) => node.recipient),
+      BINDING,
+    );
     expect([senders, senderReleases]).toEqual([2, 2]);
 
     let recipientReleases = 0;
@@ -523,7 +581,12 @@ describe('sealing and opening release every HPKE context', () => {
     };
     expect(await openSealedBox(opening, box, options)).toEqual(PAYLOAD);
     expect(
-      await opened(openSealedBox(opening, box, { ...options, binding: { ...BINDING, uniqueId: new Uint8Array(16) } })),
+      await opened(
+        openSealedBox(opening, box, {
+          ...options,
+          binding: { ...BINDING, uniqueId: new Uint8Array(16) },
+        }),
+      ),
     ).toBe('payload_unseal_failed');
     expect(recipientReleases).toBe(2);
   });
@@ -544,9 +607,9 @@ describe('openSealedBox options', () => {
       privateKey: () => null,
       ...change,
     } as unknown as OpenOptions<XWingKey>;
-    await expect(openSealedBox(vectorProvider, bytes(objects.single ?? ''), options)).rejects.toThrow(
-      error,
-    );
+    await expect(
+      openSealedBox(vectorProvider, bytes(objects.single ?? ''), options),
+    ).rejects.toThrow(error);
   });
 
   it('takes a privateKey that answers synchronously', async () => {

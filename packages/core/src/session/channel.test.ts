@@ -27,7 +27,11 @@ const REQUEST: SessionRequest = {
   contentType: null,
   body: new Uint8Array(0),
 };
-const RESPONSE: SessionResponse = { status: 200, contentType: 'application/json', body: ascii('{}') };
+const RESPONSE: SessionResponse = {
+  status: 200,
+  contentType: 'application/json',
+  body: ascii('{}'),
+};
 
 /** What a session call gave: its event, or the refusal's reason, or "ended". */
 async function outcome<T>(promise: Promise<T>): Promise<T | string> {
@@ -373,7 +377,9 @@ describe('turns (session.md, property 8)', () => {
       expect(await outcome(initiator.seal(REQUEST))).toBe('out_of_turn');
     }
     expect(await responder.open(first)).toEqual({ kind: 'request', request: REQUEST });
-    expect(await initiator.open(await responder.seal(RESPONSE))).toMatchObject({ kind: 'response' });
+    expect(await initiator.open(await responder.seal(RESPONSE))).toMatchObject({
+      kind: 'response',
+    });
     // The refused seals took no counter: the next request is frame 1 and opens.
     const second = await initiator.seal(REQUEST);
     expect(parseFrame(second).header.counter).toBe(1);
@@ -447,7 +453,12 @@ describe('refused frames', () => {
     const { initiator, responder } = await sessions();
     expect(await outcome(initiator.seal({ ...REQUEST, method: 'get' }))).toBe('invalid_message');
     // short("GET"), long("/"), short("a") and the body's u32 length take 15 bytes.
-    const largest = { ...REQUEST, path: '/', contentType: 'a', body: new Uint8Array(MAX_PAYLOAD - 15) };
+    const largest = {
+      ...REQUEST,
+      path: '/',
+      contentType: 'a',
+      body: new Uint8Array(MAX_PAYLOAD - 15),
+    };
     const tooLarge = { ...largest, body: new Uint8Array(MAX_PAYLOAD - 14) };
     expect(await outcome(initiator.seal(tooLarge))).toBe('message_too_large');
     const frame = await initiator.seal(largest);
@@ -492,7 +503,9 @@ describe('ending', () => {
     const last = await initiator.seal(REQUEST);
     expect(parseFrame(last).header.counter).toBe(0xffffffff);
     expect(await responder.open(last)).toMatchObject({ kind: 'request' });
-    expect(await initiator.open(await responder.seal(RESPONSE))).toMatchObject({ kind: 'response' });
+    expect(await initiator.open(await responder.seal(RESPONSE))).toMatchObject({
+      kind: 'response',
+    });
     expect(await outcome(initiator.seal(REQUEST))).toBe('ended');
     expect(initiator.end).toBe('frame_limit');
     expect(await outcome(responder.open(last))).toBe('ended');

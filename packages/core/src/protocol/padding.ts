@@ -30,7 +30,9 @@ export function pad(payload: Uint8Array, maxPadded: number): Uint8Array<ArrayBuf
  * TypeError for a plaintext that is not a Uint8Array.
  */
 export function unpad(plaintext: Uint8Array): Uint8Array<ArrayBuffer> | null {
-  if (!(plaintext instanceof Uint8Array)) throw new TypeError('unpad: plaintext is not a Uint8Array');
+  if (!(plaintext instanceof Uint8Array)) {
+    throw new TypeError('unpad: plaintext is not a Uint8Array');
+  }
   if (plaintext.length < LENGTH_PREFIX) return null;
   const length = new DataView(plaintext.buffer, plaintext.byteOffset, LENGTH_PREFIX).getUint32(0);
   if (length > plaintext.length - LENGTH_PREFIX || paddedLength(length) !== plaintext.length) {

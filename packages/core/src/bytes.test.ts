@@ -227,7 +227,11 @@ describe('Writer', () => {
   });
 
   it('writes the largest value of each field', () => {
-    const data = new Writer().u8(255).u16(65535).u32(2 ** 32 - 1).toBytes();
+    const data = new Writer()
+      .u8(255)
+      .u16(65535)
+      .u32(2 ** 32 - 1)
+      .toBytes();
     expect(toHex(data)).toBe('ffffffffffffff');
   });
 

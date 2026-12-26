@@ -59,7 +59,11 @@ export class SessionFrameError extends Error {
 
   constructor(failure: SessionFrameFailure, options?: ErrorOptions) {
     const detail =
-      failure.kind === 'rejected' ? `: ${failure.reason}` : failure.kind === 'ended' ? `: ${failure.end}` : '';
+      failure.kind === 'rejected'
+        ? `: ${failure.reason}`
+        : failure.kind === 'ended'
+          ? `: ${failure.end}`
+          : '';
     super(`session frame: ${failure.kind}${detail}`, options);
     this.name = 'SessionFrameError';
     this.failure = failure;

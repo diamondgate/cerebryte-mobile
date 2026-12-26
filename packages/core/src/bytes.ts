@@ -52,7 +52,7 @@ export function fromBase64Strict(text: unknown): Uint8Array<ArrayBuffer> | null 
       bits = (bits << 6) | value;
     }
     // One padding character leaves 2 unused bits, two leave 4: they must be zero.
-    if (last && (bits & ((1 << (2 * padding)) - 1) << (6 * padding)) !== 0) return null;
+    if (last && (bits & (((1 << (2 * padding)) - 1) << (6 * padding))) !== 0) return null;
     const start = (offset / 4) * 3;
     for (let index = 0; index < 3 && start + index < bytes.length; index++) {
       bytes[start + index] = (bits >> (16 - 8 * index)) & 0xff;

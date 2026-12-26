@@ -5,7 +5,7 @@
 // and sessions, and is checked by opening what the engine sealed with CryptoKit. Never exported
 // from the package and never imported by production code; the app's provider is native.
 import { ml_kem768_x25519 } from '@noble/post-quantum/hybrid.js';
-import { concatBytes, copyBytes } from '../src/bytes';
+import { concatBytes, copyBytes, fromHex } from '../src/bytes';
 import type {
   DecapsulationKeyPair,
   HpkeRecipientContext,
@@ -117,7 +117,9 @@ export function generateKeyPair(): DecapsulationKeyPair<XWingKey> {
 /** X-Wing's Decapsulate. ML-KEM rejects implicitly, so a wrong ciphertext gives another secret. */
 export function decapsulate(key: XWingKey, encapsulation: Uint8Array): Uint8Array {
   const bytes = copyBytes(encapsulation, 'encapsulation');
-  if (bytes.length !== ENCAPSULATION_LENGTH) throw new RangeError('encapsulation is not 1120 bytes');
+  if (bytes.length !== ENCAPSULATION_LENGTH) {
+    throw new RangeError('encapsulation is not 1120 bytes');
+  }
   return new Uint8Array(ml_kem768_x25519.decapsulate(bytes, XWingKey.seedOf(key)));
 }
 
@@ -152,9 +154,7 @@ const PROBE_SCALAR = Uint8Array.from({ length: 32 }, (_, index) =>
   index === 0 ? 0x08 : index === 31 ? 0x40 : 0,
 );
 /** PKCS #8 PrivateKeyInfo for X25519 (RFC 8410): this prefix, then the 32-byte scalar. */
-const X25519_PKCS8_PREFIX = Uint8Array.of(
-  0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x6e, 0x04, 0x22, 0x04, 0x20,
-);
+const X25519_PKCS8_PREFIX = fromHex('302e020100300506032b656e04220420');
 let probeKey: Promise<WebCryptoKey> | undefined;
 
 /**
@@ -172,11 +172,7 @@ async function isSmallOrder(u: Uint8Array): Promise<boolean> {
       ['deriveBits'],
     );
     const point = await subtle.importKey('raw', u, { name: 'X25519' }, false, []);
-    const product = await subtle.deriveBits(
-      { name: 'X25519', public: point },
-      await probeKey,
-      256,
-    );
+    const product = await subtle.deriveBits({ name: 'X25519', public: point }, await probeKey, 256);
     return new Uint8Array(product).every((byte) => byte === 0);
   } catch {
     return true;

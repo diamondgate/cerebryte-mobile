@@ -26,7 +26,9 @@ describe('pad', () => {
     const result = pad(payload, UNLIMITED);
     expect(result).toHaveLength(padded);
     expect(paddedLength(length)).toBe(padded);
-    expect(result?.subarray(0, 4)).toEqual(Uint8Array.of(length >>> 24, length >>> 16, length >>> 8, length & 0xff));
+    expect(result?.subarray(0, 4)).toEqual(
+      Uint8Array.of(length >>> 24, length >>> 16, length >>> 8, length & 0xff),
+    );
     expect(result?.subarray(4, 4 + length)).toEqual(payload);
     expect(result?.subarray(4 + length).every((byte) => byte === 0)).toBe(true);
   });
@@ -60,16 +62,22 @@ describe('unpad', () => {
     ['a plaintext shorter than the length', Uint8Array.of(0, 0, 0)],
     ['a length beyond the plaintext', plaintext(1021, new Uint8Array(0), 1024)],
     ['the largest length', plaintext(0xffffffff, new Uint8Array(0), 1024)],
-    ['a nonzero last padding byte', (() => {
-      const bytes = plaintext(7, filled(7), 1024);
-      bytes[1023] = 1;
-      return bytes;
-    })()],
-    ['a nonzero first padding byte', (() => {
-      const bytes = plaintext(7, filled(7), 1024);
-      bytes[11] = 1;
-      return bytes;
-    })()],
+    [
+      'a nonzero last padding byte',
+      (() => {
+        const bytes = plaintext(7, filled(7), 1024);
+        bytes[1023] = 1;
+        return bytes;
+      })(),
+    ],
+    [
+      'a nonzero first padding byte',
+      (() => {
+        const bytes = plaintext(7, filled(7), 1024);
+        bytes[11] = 1;
+        return bytes;
+      })(),
+    ],
     ['padding longer than the shortest', plaintext(7, filled(7), 2048)],
     ['a plaintext that is no whole number of buckets', plaintext(7, filled(7), 1023)],
     ['one byte over a bucket', plaintext(7, filled(7), 1025)],

@@ -126,7 +126,8 @@ export const NONCE_LENGTH = 12;
 export const TAG_LENGTH = 16;
 export const WRAPPED_KEY_LENGTH = CONTENT_KEY_LENGTH + TAG_LENGTH;
 /** The largest padded plaintext whose content (nonce, ciphertext, tag) fits a u32 length. */
-const MAX_PADDED_PLAINTEXT = Math.floor((0xffff_ffff - NONCE_LENGTH - TAG_LENGTH) / BUCKET) * BUCKET;
+const MAX_PADDED_PLAINTEXT =
+  Math.floor((0xffff_ffff - NONCE_LENGTH - TAG_LENGTH) / BUCKET) * BUCKET;
 
 const invalid = () => new SealedBoxRejection('invalid_sealed_payload');
 
@@ -234,9 +235,7 @@ export interface OpenOptions<DecapsulationKey> {
   /** The roster's minimum suite. */
   readonly minimumSuite: number;
   /** The private prekey held for a 16-byte prekey id, or null when none is held. */
-  privateKey(
-    prekeyId: Uint8Array,
-  ): DecapsulationKey | null | Promise<DecapsulationKey | null>;
+  privateKey(prekeyId: Uint8Array): DecapsulationKey | null | Promise<DecapsulationKey | null>;
 }
 
 /**
@@ -358,7 +357,9 @@ export async function openSealedBox<DecapsulationKey>(
 ): Promise<Uint8Array<ArrayBuffer>> {
   const { recipient, binding, minimumSuite } = options;
   if (typeof recipient !== 'string') throw new TypeError('opening: recipient is not a string');
-  if (typeof minimumSuite !== 'number') throw new TypeError('opening: minimum suite is not a number');
+  if (typeof minimumSuite !== 'number') {
+    throw new TypeError('opening: minimum suite is not a number');
+  }
   if (!Number.isInteger(minimumSuite) || minimumSuite < 0 || minimumSuite > 0xffff) {
     throw new RangeError('opening: minimum suite is not a u16');
   }

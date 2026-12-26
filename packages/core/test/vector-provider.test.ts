@@ -13,7 +13,9 @@ const AAD = text('header');
 
 /** `value` as 32 little-endian bytes: an X25519 u-coordinate. */
 function littleEndian(value: bigint): Uint8Array {
-  return Uint8Array.from({ length: 32 }, (_, index) => Number((value >> BigInt(8 * index)) & 0xffn));
+  return Uint8Array.from({ length: 32 }, (_, index) =>
+    Number((value >> BigInt(8 * index)) & 0xffn),
+  );
 }
 
 const P = 2n ** 255n - 19n;
@@ -58,11 +60,7 @@ async function outcome(promise: Promise<unknown>): Promise<'resolved' | 'rejecte
 async function pair() {
   const recipient = await provider.generateDecapsulationKey();
   const sender = await provider.setupSender(recipient.publicKey, INFO);
-  const context = await provider.setupRecipient(
-    recipient.privateKey,
-    sender.encapsulation,
-    INFO,
-  );
+  const context = await provider.setupRecipient(recipient.privateKey, sender.encapsulation, INFO);
   return { recipient, sender, context };
 }
 
@@ -119,7 +117,11 @@ describe('checkEncapsulationKey', () => {
 
   it('refuses a key of the wrong length or type', async () => {
     const { publicKey } = await provider.generateDecapsulationKey();
-    for (const key of [publicKey.subarray(1), concatBytes(publicKey, Uint8Array.of(0)), new Uint8Array(0)]) {
+    for (const key of [
+      publicKey.subarray(1),
+      concatBytes(publicKey, Uint8Array.of(0)),
+      new Uint8Array(0),
+    ]) {
       expect(await provider.checkEncapsulationKey(key)).toBe(false);
     }
     const notBytes = Array.from(publicKey) as unknown as Uint8Array;
