@@ -25,6 +25,10 @@
     "prekey.json": {
       "source": "spec/vectors/prekey.json",
       "sha256": "aeaa27d3008910678c501bbf54729694195aa6d78af0df5cee2f8265f1fa4405"
+    },
+    "xwing.json": {
+      "source": "spec/vectors/xwing.json",
+      "sha256": "ec79eb7cedbf4c34394891087b29a8c270cbae86cea1a97c45dd650ab7ddb326"
     }
   }
 }

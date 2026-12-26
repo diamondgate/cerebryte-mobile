@@ -15,6 +15,7 @@ const REQUIRED = [
   'spec/vectors/sealed-box.json',
   'spec/vectors/session.json',
   'spec/vectors/signed-object.json',
+  'spec/vectors/xwing.json',
 ];
 const baseName = (source) => source.slice(source.lastIndexOf('/') + 1);
 

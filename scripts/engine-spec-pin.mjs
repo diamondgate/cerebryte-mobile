@@ -16,6 +16,7 @@ const REQUIRED_SOURCES = [
   'spec/vectors/sealed-box.json',
   'spec/vectors/session.json',
   'spec/vectors/signed-object.json',
+  'spec/vectors/xwing.json',
 ];
 
 const ownFiles = new Set(['pin.json', 'readme.md']);
