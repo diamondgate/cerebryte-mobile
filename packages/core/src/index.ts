@@ -127,6 +127,7 @@ export {
   JSON_ANSWER_LIMIT,
 } from './session/http-carrier';
 export type {
+  CarrierBodyReader,
   CarrierFetch,
   CarrierFetchInit,
   CarrierFetchResponse,

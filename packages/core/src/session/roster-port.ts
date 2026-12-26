@@ -34,6 +34,12 @@ export interface SessionRosterSnapshot {
  * The roster the session client checks the coordinator against, kept current through the signed
  * directory. It is fresh while a checkpoint for the roster held is within the bound the client
  * holds itself to, and no session opens past it. Its methods reject with a ClientFailure.
+ *
+ * fresh() and refresh() run inside the client's turn, so a port must never call back into the
+ * same SessionClient, for its directory read or anything else: that call would wait for the turn
+ * the port's own caller holds, and neither would ever finish. Over the direct HTTP carrier the
+ * directory is read outside any session. A relay carrier, where the directory may only be reached
+ * through the session, will need a directory path the client runs within the turn it holds.
  */
 export interface SessionRoster {
   /** Whether a checkpoint for the roster held is within the bound at `nowSeconds`. */
