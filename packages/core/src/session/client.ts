@@ -4,8 +4,10 @@
 // once its own roster lists that responder as holding node.route. It carries one request at a
 // time, in the order they were made. It never sends a request again: once a request frame has
 // left, any failure without an authenticated response back is outcome_unknown. Before each request
-// it refreshes a roster past the bound, and closes the session when the responder's roster entry,
-// the epoch or its node.route changed since the handshake. Nothing of a session is persisted.
+// it closes the session, then opens a new one, once less than its reopen margin is left of the
+// maximum age the accept stated; it refreshes a roster past the bound, and closes the session when
+// the responder's roster entry, the epoch or its node.route changed since the handshake. Nothing of
+// a session is persisted.
 import { toHex } from '../bytes';
 import type { CryptoProvider } from '../crypto/provider';
 import { wholeSeconds } from '../protocol/signed-object-verifier';
@@ -47,6 +49,11 @@ export const clientSessionEnds = [
   'responder_not_routing',
   /** The client's roster is past the freshness bound, even after asking the directory. */
   'client_roster_stale',
+  /**
+   * Less than the reopen margin was left of the maximum age the accept stated, so the client
+   * closed it before it opened the next.
+   */
+  'expiring',
   /** 2^32 frames were sealed or opened in one direction. */
   'frame_limit',
   /** The coordinator refused an exchange for another reason. */
@@ -151,6 +158,12 @@ export interface SessionClientOptions<SigningKey, DecapsulationKey> {
   readonly roster: SessionRoster;
   readonly carrier: SessionCarrier;
   readonly clock: SessionClientClock;
+  /**
+   * How much of the maximum age an accept states must be left, in whole seconds, for the session to
+   * carry a request: with less, the client closes it, then opens a new one. From 5 to 300; 30 by
+   * default. It is capped at a tenth of the stated age, so a short session keeps most of its life.
+   */
+  readonly reopenMarginSeconds?: number;
   /** Handed each session as it opens. It must not throw; a throw is ignored. */
   readonly onSessionOpened?: (session: OpenedSession) => void;
   /** Handed each session as it ends. It must not throw; a throw is ignored. */
@@ -164,6 +177,10 @@ interface OpenSession {
   /** The responder's entry and the epoch in the roster the accept was checked under. */
   readonly entry: string | undefined;
   readonly epoch: bigint;
+  /** The maximum age its accept stated, in milliseconds; null when it stated none. */
+  readonly maxAgeMilliseconds: number | null;
+  /** The monotonic clock just after its accept passed its checks. */
+  readonly acceptedAt: number;
 }
 
 type Exchanged =
@@ -198,15 +215,28 @@ function isFrameRefusal(problem: CoordinatorProblem): boolean {
   );
 }
 
+/** The range a reopen margin is held to, in seconds, and the margin a client takes by default. */
+export const REOPEN_MARGIN_SECONDS = { minimum: 5, maximum: 300, default: 30 } as const;
+
 export class SessionClient<SigningKey, DecapsulationKey> {
   readonly #options: SessionClientOptions<SigningKey, DecapsulationKey>;
+  readonly #reopenMarginMilliseconds: number;
   /** The turn: one call at a time, in the order they were made (property 8, with the session's). */
   readonly #turn = new Mutex();
   #current: OpenSession | null = null;
   #closed = false;
 
   constructor(options: SessionClientOptions<SigningKey, DecapsulationKey>) {
+    const margin = options.reopenMarginSeconds ?? REOPEN_MARGIN_SECONDS.default;
+    if (
+      !Number.isSafeInteger(margin) ||
+      margin < REOPEN_MARGIN_SECONDS.minimum ||
+      margin > REOPEN_MARGIN_SECONDS.maximum
+    ) {
+      throw new RangeError('session client: reopenMarginSeconds is not from 5 to 300');
+    }
     this.#options = options;
+    this.#reopenMarginMilliseconds = margin * 1000;
   }
 
   /**
@@ -216,6 +246,21 @@ export class SessionClient<SigningKey, DecapsulationKey> {
    */
   send(request: SessionRequest): Promise<SessionResponse> {
     return this.#turn.run(() => this.#send(request));
+  }
+
+  /**
+   * Closes the open session and opens a new one when it has less than its margin left of the
+   * maximum age its accept stated, as a request would before it is sent, so a session left idle,
+   * or one the app comes back to from the background, is renewed before the coordinator ends it.
+   * Call it when the app returns to the foreground. While a call holds the turn, as a request
+   * waiting for its answer does, it does nothing: a request in flight is never cut, and the next
+   * request checks again before it is sent. Rejects only when it closed the session and could not
+   * open the next.
+   */
+  async resumed(): Promise<void> {
+    const current = this.#current;
+    if (this.#turn.busy || this.#closed || !current || !this.#isExpiring(current)) return;
+    await this.#turn.run(() => this.#openSession());
   }
 
   /** Sends close for the open session, if any, and ends the client: every later call is refused. */
@@ -257,7 +302,13 @@ export class SessionClient<SigningKey, DecapsulationKey> {
    * roster past the bound is refreshed first, and ends the session if it stays past it.
    */
   async #openSession(): Promise<OpenSession> {
-    const current = this.#current;
+    let current = this.#current;
+    if (current && this.#isExpiring(current)) {
+      // Closed before the next hello, so the identity's other session, if any, is never the one
+      // the coordinator ends to make room for it.
+      await this.#end(current, 'expiring', true);
+      current = null;
+    }
     if (current) {
       let held: SessionRosterSnapshot;
       try {
@@ -286,6 +337,22 @@ export class SessionClient<SigningKey, DecapsulationKey> {
   }
 
   /**
+   * Whether `open` has less than the reopen margin left of the maximum age its accept stated, the
+   * margin capped at a tenth of that age; never for an accept that stated none, which is left to
+   * the coordinator's refusal. Its age runs on the monotonic clock, which counts device sleep, so a
+   * device that wakes after an hour does not take an old session for a young one; a reading that
+   * is no number reopens it. The engine's worker keeps a lead beside the margin for the longest
+   * claim it waits on; this client waits on no claim, so it keeps none.
+   */
+  #isExpiring(open: OpenSession): boolean {
+    const maxAge = open.maxAgeMilliseconds;
+    if (maxAge === null) return false;
+    const sinceAccept = this.#options.clock.elapsedMilliseconds() - open.acceptedAt;
+    if (!Number.isFinite(sinceAccept)) return true;
+    return maxAge - sinceAccept < Math.min(this.#reopenMarginMilliseconds, maxAge / 10);
+  }
+
+  /**
    * Opens a session: with a fresh roster, to a routing responder; caught up once when the accept
    * was signed under a newer roster or the hello under an epoch the coordinator has left, and
    * shaken again once when the coordinator lost the pending session before the finish.
@@ -310,8 +377,11 @@ export class SessionClient<SigningKey, DecapsulationKey> {
       } else {
         const accepted = await this.#accept(initiator, answer.value, caughtUp);
         if (accepted) {
+          // Its age runs from just after the accept passed its checks: before the coordinator
+          // starts its own count, at the finish, so this measure runs ahead of the coordinator's.
+          const acceptedAt = this.#options.clock.elapsedMilliseconds();
           const problem = await this.#sendFinish(accepted);
-          if (!problem) return this.#opened(accepted, responder, held);
+          if (!problem) return this.#opened(accepted, responder, held, acceptedAt);
           if (problem.reason !== 'session_unknown' || finishResent) throw refused(problem);
           finishResent = true;
           continue;
@@ -403,13 +473,20 @@ export class SessionClient<SigningKey, DecapsulationKey> {
     return answer.problem;
   }
 
-  #opened(accepted: AcceptedSession, responder: string, held: SessionRosterSnapshot): OpenSession {
+  #opened(
+    accepted: AcceptedSession,
+    responder: string,
+    held: SessionRosterSnapshot,
+    acceptedAt: number,
+  ): OpenSession {
     const open: OpenSession = {
       session: accepted.session,
       sessionId: toHex(accepted.session.sessionId),
       responder,
       entry: held.entryKey(responder),
       epoch: held.epoch,
+      maxAgeMilliseconds: accepted.maxAgeSeconds === null ? null : accepted.maxAgeSeconds * 1000,
+      acceptedAt,
     };
     this.#current = open;
     notify(this.#options.onSessionOpened, {

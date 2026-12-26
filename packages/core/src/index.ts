@@ -90,7 +90,12 @@ export type {
   SessionEnd,
   SessionFrameFailure,
 } from './session/channel';
-export { ClientFailure, clientSessionEnds, SessionClient } from './session/client';
+export {
+  ClientFailure,
+  clientSessionEnds,
+  REOPEN_MARGIN_SECONDS,
+  SessionClient,
+} from './session/client';
 export type {
   ClientFailureDetail,
   ClientSessionEnd,

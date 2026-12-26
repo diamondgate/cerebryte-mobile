@@ -327,6 +327,8 @@ export type Call = 'responder' | 'hello' | 'finish' | 'request' | 'close';
 export interface CoordinatorOptions extends Omit<ResponderOptions, 'replayStore'> {
   /** Answers each request it opens; by default, 200 with the request's path as the body. */
   readonly handle?: (request: SessionRequest) => SessionResponse;
+  /** Further members of each accept's body, such as max_age_seconds. */
+  readonly acceptExtras?: AcceptExtras;
 }
 
 const problem = (status: number, reason: string): CarrierAnswer<never> => ({
@@ -394,7 +396,7 @@ export class FakeCoordinator implements SessionCarrier {
     return this.#call<Uint8Array>('hello', async () => {
       let pending: PendingSession;
       try {
-        pending = await this.#responder.accept(hello);
+        pending = await this.#responder.accept(hello, this.#options.acceptExtras);
       } catch (error) {
         if (error instanceof SessionRejection) return problem(400, error.reason);
         throw error;

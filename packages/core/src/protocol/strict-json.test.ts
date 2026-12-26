@@ -310,3 +310,44 @@ describe('decodeBody, integer members', () => {
     expect(decode('{"count":1e2}')).toBe('non_integer_number');
   });
 });
+
+describe('decodeBody, optional members', () => {
+  const OPTIONAL = {
+    required: { name: 'string' },
+    optional: { age: 'integer' },
+    unknown: 'ignored',
+  } as const;
+  const decode = (text: string, unknown: 'refused' | 'ignored' = 'ignored') => {
+    try {
+      return decodeBody(raw(text), { ...OPTIONAL, unknown });
+    } catch (error) {
+      if (error instanceof StrictJsonBodyRejection) return error.reason;
+      throw error;
+    }
+  };
+
+  it('answers one when present and leaves it out when omitted', () => {
+    expect(decode('{"name":"a","age":7}')).toEqual({ name: 'a', age: 7 });
+    expect(decode('{"name":"a"}')).toEqual({ name: 'a' });
+    expect(Object.hasOwn(decode('{"name":"a"}') as object, 'age')).toBe(false);
+    expect(decode('{"name":"a","\\u0061ge":7}')).toEqual({ name: 'a', age: 7 });
+  });
+
+  it('refuses one of the wrong kind as malformed_body, and a null one as unknown_field', () => {
+    expect(decode('{"name":"a","age":"7"}')).toBe('malformed_body');
+    expect(decode('{"name":"a","age":{}}')).toBe('malformed_body');
+    expect(decode('{"name":"a","age":null}')).toBe('unknown_field');
+    expect(decode('{"name":"a","age":null}', 'refused')).toBe('unknown_field');
+    expect(decode('{"name":"a","age":1.5}')).toBe('non_integer_number');
+  });
+
+  it('checks every member for its kind before a null optional one', () => {
+    expect(decode('{"age":null}')).toBe('malformed_body');
+    expect(decode('{"name":1,"age":null}')).toBe('malformed_body');
+  });
+
+  it('counts an optional member as known when unknown members are refused', () => {
+    expect(decode('{"name":"a","age":7}', 'refused')).toEqual({ name: 'a', age: 7 });
+    expect(decode('{"name":"a","other":7}', 'refused')).toBe('unknown_field');
+  });
+});

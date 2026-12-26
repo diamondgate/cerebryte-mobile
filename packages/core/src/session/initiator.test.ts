@@ -385,3 +385,45 @@ describe('the clock offset an accept shows', () => {
     expect(clockOffset).toEqual({ offsetSeconds: 45n, boundSeconds: 1n });
   });
 });
+
+describe('the maximum age an accept states', () => {
+  it.each([1, 3600, 86_400])('takes %s s', async (maxAge) => {
+    const initiator = await SessionInitiator.create(options());
+    const accept = await responderFor().answer(await helloOf(initiator), {
+      max_age_seconds: maxAge,
+    });
+    expect((await initiator.accept(accept.accept)).maxAgeSeconds).toBe(maxAge);
+  });
+
+  it('is null when the accept states none', async () => {
+    const initiator = await SessionInitiator.create(options());
+    const pending = await responderFor().accept(initiator.hello);
+    expect((await initiator.accept(pending.accept)).maxAgeSeconds).toBeNull();
+  });
+
+  it.each([
+    ['0', 0, 'malformed_body'],
+    ['86401', 86_401, 'malformed_body'],
+    ['-1', -1, 'malformed_body'],
+    ['2^53', 2 ** 53, 'malformed_body'],
+    ['a string', '3600', 'malformed_body'],
+    ['true', true, 'malformed_body'],
+    ['null', null, 'unknown_field'],
+  ])('refuses %s, keeping Ki', async (_, maxAge, expected) => {
+    const initiator = await SessionInitiator.create(options());
+    const hello = await helloOf(initiator);
+    const refused = await responderFor().answer(hello, { max_age_seconds: maxAge });
+    expect(await reason(initiator.accept(refused.accept))).toBe(expected);
+    const genuine = await responderFor().answer(hello);
+    expect(await reason(initiator.accept(genuine.accept))).toBe('ok');
+  });
+
+  it('checks it before the hello hash, as the engine does', async () => {
+    const initiator = await SessionInitiator.create(options());
+    const accept = await responderFor().answer(await helloOf(initiator), {
+      max_age_seconds: 0,
+      hello_hash: toBase64(new Uint8Array(32)),
+    });
+    expect(await reason(initiator.accept(accept.accept))).toBe('malformed_body');
+  });
+});

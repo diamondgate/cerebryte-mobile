@@ -27,6 +27,7 @@ import {
 import { sealFrame } from './frame';
 import {
   ACCEPT_BODY,
+  MAX_AGE_SECONDS,
   decodeHandshakeBody,
   encodeFinishBody,
   encodeHelloBody,
@@ -71,6 +72,12 @@ export interface AcceptedSession {
   readonly acceptedUnderDevelopmentKey: boolean;
   /** The responder's clock less the initiator's, as the handshake showed it (time.md, "Sessions"). */
   readonly clockOffset: HandshakeClockOffset;
+  /**
+   * The session's maximum age the accept stated, in seconds, from 1 to 86,400; null when it stated
+   * none. Advisory: the responder ends the session at its own maximum age whatever the initiator
+   * does.
+   */
+  readonly maxAgeSeconds: number | null;
 }
 
 /** An accept that passed every check but the encapsulation, which needs Ki. */
@@ -78,6 +85,7 @@ interface CheckedAccept {
   readonly acceptHash: Uint8Array;
   /** The accept's issued_at, the responder's clock. */
   readonly issuedAt: bigint;
+  readonly maxAgeSeconds: number | null;
   readonly responderKey: Uint8Array;
   readonly encapsulation: Uint8Array;
   readonly acceptedUnderDevelopmentKey: boolean;
@@ -225,6 +233,13 @@ export class SessionInitiator<SigningKey, DecapsulationKey> {
     // Any other member is advisory, so a later responder can add one. Its bytes are signed and in
     // the accept hash all the same; the signed-object checks above ran before the body was read.
     const fields = decodeHandshakeBody(body, ACCEPT_BODY);
+    const maxAge = fields.max_age_seconds;
+    if (
+      maxAge !== undefined &&
+      (maxAge < MAX_AGE_SECONDS.minimum || maxAge > MAX_AGE_SECONDS.maximum)
+    ) {
+      throw new SessionRejection('malformed_body');
+    }
     if (!equalBytes(fields.hello_hash, this.#helloHash)) {
       throw new SessionRejection('transcript_mismatch');
     }
@@ -234,6 +249,7 @@ export class SessionInitiator<SigningKey, DecapsulationKey> {
     return {
       acceptHash: await contentHash(crypto, checked.object),
       issuedAt: header.issuedAt,
+      maxAgeSeconds: maxAge ?? null,
       responderKey: fields.public_key,
       encapsulation: fields.encapsulation,
       acceptedUnderDevelopmentKey: checked.acceptedUnderDevelopmentKey,
@@ -307,6 +323,7 @@ export class SessionInitiator<SigningKey, DecapsulationKey> {
         finish: frame,
         acceptedUnderDevelopmentKey: checked.acceptedUnderDevelopmentKey,
         clockOffset,
+        maxAgeSeconds: checked.maxAgeSeconds,
       };
     } catch (error) {
       await Promise.allSettled([recipient.release(), sender?.context.release()]);

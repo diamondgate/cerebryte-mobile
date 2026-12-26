@@ -86,6 +86,8 @@ interface Step {
   message?: string;
   request?: VectorRequest;
   response?: VectorResponse;
+  /** On an accepted accept: the maximum age it states, absent when it states none. */
+  max_age_seconds?: number;
 }
 interface Case {
   name: string;
@@ -329,6 +331,7 @@ describe('session vectors, accept side', () => {
       if (typeof result === 'string') throw new Error(`${name}: refused as ${result}`);
       expect(toHex(result.session.sessionId)).toBe(handshake.session_id);
       expect(result.acceptedUnderDevelopmentKey).toBe(true);
+      expect(result.maxAgeSeconds).toBe(step.max_age_seconds ?? null);
       const finish = parseFrame(result.finish);
       expect(finish.header).toEqual({ type: 'finish', sessionId: SESSION, counter: 0 });
       if (step.object === handshake.accept) {

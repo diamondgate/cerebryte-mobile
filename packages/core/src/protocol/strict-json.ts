@@ -347,9 +347,16 @@ type MemberValue<K extends MemberKind> = K extends 'bytes'
     ? number
     : string;
 
-export interface BodySchema<Required extends Record<string, MemberKind>> {
+type Members = Record<string, MemberKind>;
+
+export interface BodySchema<
+  Required extends Members,
+  Optional extends Members = Record<never, MemberKind>,
+> {
   /** Each must be present, not null, and of its kind. */
   readonly required: Required;
+  /** Each may be omitted, but never null: when present it must be of its kind. */
+  readonly optional?: Optional;
   /**
    * A member of any other name: refused as unknown_field, the rule of every signed body but the
    * session accept's; or ignored, for a body whose spec makes every such member advisory. An
@@ -358,21 +365,25 @@ export interface BodySchema<Required extends Record<string, MemberKind>> {
   readonly unknown: 'refused' | 'ignored';
 }
 
-export type DecodedBody<Required extends Record<string, MemberKind>> = {
+export type DecodedBody<
+  Required extends Members,
+  Optional extends Members = Record<never, MemberKind>,
+> = {
   readonly [Name in keyof Required]: MemberValue<Required[Name]>;
-};
+} & { readonly [Name in keyof Optional]?: MemberValue<Optional[Name]> };
 
 /**
- * Decodes a signed body under the rules signed JSON has: the scan first, on the exact bytes; then
- * each known member, matched by its name with escapes resolved, which is malformed_body when it is
- * missing, null or of the wrong kind, bytes that are not canonical base64 and integers beyond
- * 2^53 - 1 either way included; then any
- * other member, as the schema says. Throws StrictJsonBodyRejection.
+ * Decodes a signed body under the rules signed JSON has, as the engine's StrictJSONBody does: the
+ * scan first, on the exact bytes; then each known member, matched by its name with escapes
+ * resolved, which is malformed_body when it is of the wrong kind (bytes that are not canonical
+ * base64 and integers beyond 2^53 - 1 either way included) or, if required, missing or null; then
+ * a null optional member, which is unknown_field since an optional member is omitted, never null;
+ * then any other member, as the schema says. Throws StrictJsonBodyRejection.
  */
-export function decodeBody<Required extends Record<string, MemberKind>>(
-  body: Uint8Array,
-  schema: BodySchema<Required>,
-): DecodedBody<Required> {
+export function decodeBody<
+  Required extends Members,
+  Optional extends Members = Record<never, MemberKind>,
+>(body: Uint8Array, schema: BodySchema<Required, Optional>): DecodedBody<Required, Optional> {
   let members: StrictJsonMember[] | null;
   try {
     members = scanStrictJson(body);
@@ -383,32 +394,43 @@ export function decodeBody<Required extends Record<string, MemberKind>>(
     );
   }
   if (!members) throw new StrictJsonBodyRejection('malformed_body');
-  const known = Object.keys(schema.required);
+  const optional: Members = schema.optional ?? {};
+  const required = Object.keys(schema.required);
+  const known = [...required, ...Object.keys(optional)];
   const parsed = parseObject(
     schema.unknown === 'ignored' ? keptMembers(body, members, new Set(known)) : body,
   );
   const decoded: Record<string, string | number | Uint8Array> = {};
+  let nullOptional = false;
   for (const name of known) {
     const value = Object.hasOwn(parsed, name) ? parsed[name] : undefined;
-    if (schema.required[name] === 'integer') {
-      // The scan took no fraction or exponent; one too large to hold exactly is refused. -0 is 0.
-      if (!Number.isSafeInteger(value)) throw new StrictJsonBodyRejection('malformed_body');
-      decoded[name] = (value as number) + 0;
+    const kind = schema.required[name] ?? optional[name];
+    if (kind === undefined) continue;
+    if (!required.includes(name) && (value === undefined || value === null)) {
+      nullOptional ||= value === null;
       continue;
     }
-    if (typeof value !== 'string') throw new StrictJsonBodyRejection('malformed_body');
-    if (schema.required[name] === 'bytes') {
-      const bytes = fromBase64Strict(value);
-      if (!bytes) throw new StrictJsonBodyRejection('malformed_body');
-      decoded[name] = bytes;
-    } else {
-      decoded[name] = value;
-    }
+    decoded[name] = memberValue(kind, value);
   }
+  if (nullOptional) throw new StrictJsonBodyRejection('unknown_field');
   if (schema.unknown === 'refused' && members.some((member) => !known.includes(member.name))) {
     throw new StrictJsonBodyRejection('unknown_field');
   }
-  return decoded as DecodedBody<Required>;
+  return decoded as DecodedBody<Required, Optional>;
+}
+
+/** A known member's value, of `kind`; malformed_body otherwise. */
+function memberValue(kind: MemberKind, value: unknown): string | number | Uint8Array {
+  if (kind === 'integer') {
+    // The scan took no fraction or exponent; one too large to hold exactly is refused. -0 is 0.
+    if (!Number.isSafeInteger(value)) throw new StrictJsonBodyRejection('malformed_body');
+    return (value as number) + 0;
+  }
+  if (typeof value !== 'string') throw new StrictJsonBodyRejection('malformed_body');
+  if (kind === 'string') return value;
+  const bytes = fromBase64Strict(value);
+  if (!bytes) throw new StrictJsonBodyRejection('malformed_body');
+  return bytes;
 }
 
 /** `{`, the spans of the members named in `known`, joined by `,`, and `}`, cut from `body`. */

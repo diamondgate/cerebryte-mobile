@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { ManualClock, NOW } from '../../test/signed-object.fixtures';
+import { NOW } from '../../test/signed-object.fixtures';
 import { SessionClock } from '../../test/session-clock';
 import { type Fault, FakeCoordinator } from '../../test/session-responder';
 import {
@@ -98,6 +98,9 @@ interface Setup {
   skew?: number;
   handle?: (request: SessionRequest) => SessionResponse;
   onSessionOpened?: (session: OpenedSession) => void;
+  /** The maximum age each accept states, if any. */
+  maxAgeSeconds?: unknown;
+  reopenMarginSeconds?: number;
 }
 
 function setup(options: Setup = {}) {
@@ -111,8 +114,12 @@ function setup(options: Setup = {}) {
     crypto: vectorProvider,
     identity: { id: 'coordinator-1', key: coordinatorKey.handle },
     roster: snapshotOf(options.coordinatorDocument ?? document),
-    clock: new ManualClock(NOW + BigInt(options.skew ?? 0)),
+    // The coordinator's clock moves with the client's.
+    clock: { now: () => clock.now() + (options.skew ?? 0) * 1000 },
     ...(options.handle ? { handle: options.handle } : {}),
+    ...('maxAgeSeconds' in options
+      ? { acceptExtras: { max_age_seconds: options.maxAgeSeconds } }
+      : {}),
   });
   const { crypto, counts } = counting(options.crypto);
   const opened: OpenedSession[] = [];
@@ -123,6 +130,9 @@ function setup(options: Setup = {}) {
     roster,
     carrier: coordinator,
     clock,
+    ...(options.reopenMarginSeconds === undefined
+      ? {}
+      : { reopenMarginSeconds: options.reopenMarginSeconds }),
     onSessionOpened: (session) => {
       opened.push(session);
       options.onSessionOpened?.(session);
@@ -668,5 +678,160 @@ describe('ClientSessionEnd', () => {
   it('has the engine client labels, unique', () => {
     expect(new Set(clientSessionEnds).size).toBe(clientSessionEnds.length);
     expect(clientSessionEnds.every((end) => /^[a-z][a-z0-9_]{0,63}$/.test(end))).toBe(true);
+  });
+});
+
+describe('SessionClient, reopening before the maximum age', () => {
+  /** Opens a session, moves the monotonic clock on by `elapsed` ms, and sends once more. */
+  async function after(elapsed: number, options: Setup) {
+    const context = setup(options);
+    await context.client.send(request('/first'));
+    context.clock.advance(elapsed);
+    await context.client.send(request('/next'));
+    return context;
+  }
+  const REUSED = [...OPENING, 'request', 'request'];
+  const REOPENED = [...OPENING, 'request', 'close', ...OPENING, 'request'];
+
+  it.each([
+    ['the default 30 s margin, just inside it', 3600, undefined, 3_570_000, REUSED],
+    ['the default 30 s margin, just past it', 3600, undefined, 3_570_001, REOPENED],
+    ['a 60 s margin, just inside it', 3600, 60, 3_540_000, REUSED],
+    ['a 60 s margin, just past it', 3600, 60, 3_540_001, REOPENED],
+    ['a tenth of a 100 s age, just inside it', 100, undefined, 90_000, REUSED],
+    ['a tenth of a 100 s age, just past it', 100, undefined, 90_001, REOPENED],
+    ['a 300 s age under a 300 s margin, just inside a tenth', 300, 300, 270_000, REUSED],
+    ['a 300 s age under a 300 s margin, just past a tenth', 300, 300, 270_001, REOPENED],
+    ['an age of 1 s, just past a tenth', 1, 5, 901, REOPENED],
+  ] as const)('%s', async (_, maxAge, margin, elapsed, calls) => {
+    const { coordinator, ended, counts } = await after(elapsed, {
+      maxAgeSeconds: maxAge,
+      ...(margin === undefined ? {} : { reopenMarginSeconds: margin }),
+    });
+    expect(coordinator.calls).toEqual(calls);
+    expect(ended.map((session) => session.reason)).toEqual(calls === REOPENED ? ['expiring'] : []);
+    expect(coordinator.requests).toEqual(['/first', '/next']);
+    expectReleased(counts, 1);
+  });
+
+  it('never reopens early on an accept that states no maximum age', async () => {
+    const { coordinator, ended } = await after(10 * 86_400_000, {});
+    expect(coordinator.calls).toEqual(REUSED);
+    expect(ended).toEqual([]);
+  });
+
+  it('counts device sleep: the monotonic clock jumps while the wall clock stands still', async () => {
+    const { client, coordinator, clock, ended } = setup({ maxAgeSeconds: 3600 });
+    await client.send(request('/first'));
+    clock.elapsed += 3_600_000;
+    await client.send(request('/next'));
+    expect(coordinator.calls).toEqual(REOPENED);
+    expect(ended.map((session) => session.reason)).toEqual(['expiring']);
+  });
+
+  it('times the age on the monotonic clock alone, whatever the wall clock does', async () => {
+    const { client, coordinator, clock } = setup({ maxAgeSeconds: 3600 });
+    await client.send(request('/first'));
+    clock.milliseconds += 7_200_000;
+    await client.send(request('/next'));
+    clock.milliseconds -= 14_400_000;
+    await client.send(request('/last'));
+    expect(coordinator.calls).toEqual([...REUSED, 'request']);
+  });
+
+  it('reopens on a monotonic reading that is no number', async () => {
+    const { client, coordinator, clock } = setup({ maxAgeSeconds: 3600 });
+    await client.send(request('/first'));
+    clock.elapsed = Number.NaN;
+    await client.send(request('/next')).catch(() => undefined);
+    expect(coordinator.calls.slice(0, 5)).toEqual([...OPENING, 'request', 'close']);
+  });
+
+  it('closes an expiring session before it checks the roster', async () => {
+    const { client, coordinator, roster, clock, ended } = setup({ maxAgeSeconds: 3600 });
+    await client.send(request('/first'));
+    clock.advance(3_600_000);
+    roster.stale = true;
+    roster.current = false;
+    expect((await failureOf(client.send(request('/next')))).reason).toBe('client_roster_stale');
+    expect(ended.map((session) => session.reason)).toEqual(['expiring']);
+    expect(coordinator.calls).toEqual([...OPENING, 'request', 'close']);
+  });
+
+  it.each([4, 301, 30.5, Number.NaN])('refuses a reopen margin of %s', (margin) => {
+    expect(() => setup({ reopenMarginSeconds: margin })).toThrow(RangeError);
+  });
+
+  it('takes a reopen margin of 5 and of 300', () => {
+    expect(() => setup({ reopenMarginSeconds: 5 })).not.toThrow();
+    expect(() => setup({ reopenMarginSeconds: 300 })).not.toThrow();
+  });
+});
+
+describe('SessionClient.resumed', () => {
+  it('closes an expiring session and opens the next, sending no request', async () => {
+    const { client, coordinator, clock, ended, opened } = setup({ maxAgeSeconds: 3600 });
+    await client.send(request('/first'));
+    clock.advance(3_590_000);
+    await client.resumed();
+    expect(coordinator.calls).toEqual([...OPENING, 'request', 'close', ...OPENING]);
+    expect(ended.map((session) => session.reason)).toEqual(['expiring']);
+    expect(opened).toHaveLength(2);
+    await client.send(request('/next'));
+    expect(coordinator.calls.slice(-1)).toEqual(['request']);
+    expect(coordinator.requests).toEqual(['/first', '/next']);
+  });
+
+  it('does nothing for a session with its margin still left, or none open', async () => {
+    const fresh = setup({ maxAgeSeconds: 3600 });
+    await fresh.client.resumed();
+    expect(fresh.coordinator.calls).toEqual([]);
+    await fresh.client.send(request('/first'));
+    fresh.clock.advance(3_570_000);
+    await fresh.client.resumed();
+    expect(fresh.coordinator.calls).toEqual([...OPENING, 'request']);
+    const ageless = setup({});
+    await ageless.client.send(request('/first'));
+    ageless.clock.advance(86_400_000);
+    await ageless.client.resumed();
+    expect(ageless.coordinator.calls).toEqual([...OPENING, 'request']);
+  });
+
+  it('never cuts a request in flight', async () => {
+    const { client, coordinator, clock } = setup({ maxAgeSeconds: 3600 });
+    await client.send(request('/first'));
+    let answer = () => {};
+    coordinator.fault('request', {
+      kind: 'delay',
+      until: new Promise<void>((resolve) => {
+        answer = resolve;
+      }),
+    });
+    const sending = client.send(request('/waiting'));
+    while (coordinator.calls.length < 5) await tick();
+    clock.advance(3_600_000);
+    await client.resumed();
+    answer();
+    expect(text(await sending)).toBe('/waiting');
+    expect(coordinator.calls).toEqual([...OPENING, 'request', 'request']);
+  });
+
+  it('does nothing once the client has closed', async () => {
+    const { client, coordinator, clock } = setup({ maxAgeSeconds: 3600 });
+    await client.send(request('/first'));
+    await client.close();
+    clock.advance(3_600_000);
+    await client.resumed();
+    expect(coordinator.calls).toEqual([...OPENING, 'request', 'close']);
+  });
+
+  it('rejects when it closed the session and could not open the next', async () => {
+    const { client, coordinator, clock, counts } = setup({ maxAgeSeconds: 3600 });
+    await client.send(request('/first'));
+    clock.advance(3_600_000);
+    coordinator.fault('hello', { kind: 'unsent' });
+    expect((await failureOf(client.resumed())).reason).toBe('coordinator_unreachable');
+    expect(coordinator.calls).toEqual([...OPENING, 'request', 'close', 'responder']);
+    expectReleased(counts);
   });
 });

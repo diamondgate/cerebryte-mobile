@@ -21,6 +21,7 @@ import {
 import {
   type BodySchema,
   type DecodedBody,
+  type MemberKind,
   decodeBody,
   StrictJsonBodyRejection,
   strictJsonBodyReasons,
@@ -90,13 +91,18 @@ export const HELLO_BODY = {
 } as const satisfies BodySchema<Record<string, 'string' | 'bytes'>>;
 
 /**
- * An accept's body: the hello's content hash, Kr, and the encapsulation to Ki. Any other member is
- * advisory and ignored (session.md, "The accept").
+ * An accept's body: the hello's content hash, Kr, the encapsulation to Ki, and the session's
+ * maximum age when the responder states one. Any other member is advisory and ignored (session.md,
+ * "The accept").
  */
 export const ACCEPT_BODY = {
   required: { hello_hash: 'bytes', public_key: 'bytes', encapsulation: 'bytes' },
+  optional: { max_age_seconds: 'integer' },
   unknown: 'ignored',
-} as const satisfies BodySchema<Record<string, 'string' | 'bytes'>>;
+} as const satisfies BodySchema<Record<string, MemberKind>, Record<string, MemberKind>>;
+
+/** What an accept's max_age_seconds may be, when present: anything else is malformed_body. */
+export const MAX_AGE_SECONDS = { minimum: 1, maximum: 86_400 } as const;
 
 /** A finish's body: the transcript hash. */
 export const FINISH_BODY = {
@@ -105,10 +111,10 @@ export const FINISH_BODY = {
 } as const satisfies BodySchema<Record<string, 'string' | 'bytes'>>;
 
 /** decodeBody, its refusals as SessionRejection. */
-export function decodeHandshakeBody<Required extends Record<string, 'string' | 'bytes'>>(
-  body: Uint8Array,
-  schema: BodySchema<Required>,
-): DecodedBody<Required> {
+export function decodeHandshakeBody<
+  Required extends Record<string, MemberKind>,
+  Optional extends Record<string, MemberKind> = Record<never, MemberKind>,
+>(body: Uint8Array, schema: BodySchema<Required, Optional>): DecodedBody<Required, Optional> {
   try {
     return decodeBody(body, schema);
   } catch (error) {
