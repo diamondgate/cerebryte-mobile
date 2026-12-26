@@ -15,7 +15,7 @@ export const nativeCryptoProvider = createNativeCryptoProvider(native);
 
 /**
  * The session client's monotonic clock: milliseconds from any origin that keep counting while the
- * device sleeps (CLOCK_MONOTONIC on iOS, SystemClock.elapsedRealtimeNanos on Android).
+ * device sleeps (CLOCK_MONOTONIC_RAW on iOS, SystemClock.elapsedRealtimeNanos on Android).
  */
 export const elapsedMilliseconds: SessionClientClock['elapsedMilliseconds'] = () =>
   native.elapsedMilliseconds();

@@ -5,7 +5,7 @@ The app's `CryptoProvider` (see `packages/core/src/crypto/provider.ts`), as an E
 It exports:
 
 - `nativeCryptoProvider`. Natively it implements `sha256`, `sha512` and `randomBytes`, which returns at most 65536 bytes a call, the limit WebCrypto's `getRandomValues` sets. Every other method fails closed. `checkPublicKey`, `verify` and `checkEncapsulationKey`, which the contract says never reject, resolve false. The rest reject with an `UnsupportedError` whose `code` is `unsupported`.
-- `elapsedMilliseconds`, the session client's monotonic clock (`SessionClientClock['elapsedMilliseconds']`). It counts from any origin, in fractional milliseconds, and keeps counting while the device sleeps: `CLOCK_MONOTONIC` on iOS, `SystemClock.elapsedRealtimeNanos` on Android.
+- `elapsedMilliseconds`, the session client's monotonic clock (`SessionClientClock['elapsedMilliseconds']`). It counts from any origin, in fractional milliseconds, and keeps counting while the device sleeps: `CLOCK_MONOTONIC_RAW` on iOS, `SystemClock.elapsedRealtimeNanos` on Android.
 
 Bytes cross the bridge as copies: a `Uint8Array` arrives natively as `Data` (iOS) or `ByteArray` (Android), and those return to JavaScript as a new `Uint8Array`. The adapter checks every argument against the contract's bounds before the native call, and checks each answer's type and length after it.
 
