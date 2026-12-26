@@ -16,6 +16,9 @@
       [
         "expo-build-properties",
         {
+          "android": {
+            "minSdkVersion": 31
+          },
           "ios": {
             "deploymentTarget": "26.0"
           }

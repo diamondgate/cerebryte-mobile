@@ -16,7 +16,7 @@ The module is native code, so Expo Go cannot load it: importing the package ther
 ## Platform minimums
 
 - **iOS 26.0**, in the podspec and in the app's `expo-build-properties`. CryptoKit's ML-DSA, X-Wing and HPKE suites need it.
-- **Android:** the app's minSdk. It is not decided yet, so it is still the Expo default.
+- **Android 12 (API 31)**, the app's minSdk, set in its `expo-build-properties`. The module declares none of its own: Expo's Gradle plugin gives it the app's.
 
 ## Layout
 
