@@ -61,6 +61,13 @@ export interface CryptoProvider<SigningKey, DecapsulationKey> {
   generateDecapsulationKey(): Promise<DecapsulationKeyPair<DecapsulationKey>>;
 
   /**
+   * Erases the private key behind `key`, so nothing sets up a recipient or decapsulates with it
+   * again: those calls reject. The core releases each key once it has no further use for it, for
+   * forward secrecy. Idempotent: releasing a released key resolves.
+   */
+  releaseDecapsulationKey(key: DecapsulationKey): Promise<void>;
+
+  /**
    * Whether `publicKey` is an X-Wing public key HPKE will encapsulate to: 1216 bytes, an ML-KEM-768
    * part that passes the encapsulation key check of FIPS 203 section 7.2 (every coefficient below
    * q), and an X25519 part that is not a low-order point, so a Diffie-Hellman with it does not give
@@ -71,7 +78,8 @@ export interface CryptoProvider<SigningKey, DecapsulationKey> {
   /**
    * Sets up an HPKE (RFC 9180) base-mode sender to `recipientPublicKey` under `info`, with the suite
    * fixed to X-Wing (KEM 0x647a), HKDF-SHA256 and AES-256-GCM. Rejects unless `recipientPublicKey`
-   * is a key HPKE will encapsulate to (`checkEncapsulationKey`).
+   * is a key HPKE will encapsulate to (`checkEncapsulationKey`). The core reads any rejection, a
+   * library fault included, as `sealing_failed`, in a sealed box and in a session handshake alike.
    */
   setupSender(recipientPublicKey: Uint8Array, info: Uint8Array): Promise<HpkeSender>;
 
@@ -79,7 +87,9 @@ export interface CryptoProvider<SigningKey, DecapsulationKey> {
    * Sets up the HPKE recipient for `encapsulation` under `info`, in the suite of `setupSender`.
    * Rejects an encapsulation that is not 1120 bytes or whose X25519 part gives an all-zero shared
    * secret. Any other encapsulation of the right length sets up a context, because ML-KEM rejects
-   * implicitly: if it was not made for this key, nothing opens in that context.
+   * implicitly: if it was not made for this key, nothing opens in that context. The core reads any
+   * rejection, a library fault included, as `invalid_encapsulation` in a session handshake and as
+   * `payload_unseal_failed` in a sealed box.
    */
   setupRecipient(
     key: DecapsulationKey,
@@ -157,6 +167,12 @@ export interface HpkeSenderContext {
    * ciphertext followed by the 16-byte tag. Rejects, sealing nothing, once the sequence is used up.
    */
   seal(additionalData: Uint8Array, plaintext: Uint8Array): Promise<Uint8Array>;
+
+  /**
+   * Erases the context's keys, for forward secrecy: every later `seal` rejects. Idempotent, and in
+   * order with the context's other calls.
+   */
+  release(): Promise<void>;
 }
 
 /**
@@ -168,6 +184,17 @@ export interface HpkeRecipientContext {
    * Opens `ciphertext` sealed at the context's sequence number. Only a ciphertext that opens moves the
    * sequence on, by one. Anything else, such as a wrong tag, a ciphertext shorter than the tag or
    * one sealed at another sequence number, resolves null and leaves the context as it was.
+   *
+   * So it resolves in one of two ways: the plaintext, having moved the sequence on, or null, having
+   * left the context as it was. It must never reject after moving the sequence. The session channel
+   * reads a rejection as `frame_unseal_failed` and changes nothing, so a context that had moved
+   * would fall out of step with the frame counter and open nothing more.
    */
   open(additionalData: Uint8Array, ciphertext: Uint8Array): Promise<Uint8Array | null>;
+
+  /**
+   * Erases the context's keys, for forward secrecy: every later `open` rejects. Idempotent, and in
+   * order with the context's other calls.
+   */
+  release(): Promise<void>;
 }

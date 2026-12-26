@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { concatBytes, copyBytes, equalBytes, fromHex, Reader, toHex } from './bytes';
+import {
+  concatBytes,
+  copyBytes,
+  equalBytes,
+  fromBase64Strict,
+  fromHex,
+  Reader,
+  toBase64,
+  toHex,
+  Writer,
+} from './bytes';
 
 const bytes = (...values: number[]) => Uint8Array.from(values);
 
@@ -100,12 +110,21 @@ describe('Reader', () => {
     expect(input.atEnd).toBe(true);
   });
 
+  it('reads a u8-length-prefixed field', () => {
+    const input = reader('02abcd00');
+    expect(input.short()).toEqual(bytes(0xab, 0xcd));
+    expect(input.short()).toEqual(bytes());
+    expect(input.atEnd).toBe(true);
+  });
+
   it.each([
     ['u8', ''],
     ['u16', '00'],
     ['u32', '000000'],
     ['u64', '00000000000000'],
     ['i64', '00000000000000'],
+    ['short', ''],
+    ['short', '02ab'],
     ['long', '00000002ab'],
     ['long', 'ffffffff'],
   ] as const)('throws the parser error when %s runs out of %j', (method, hex) => {
@@ -119,7 +138,9 @@ describe('Reader', () => {
   it('does not advance on a failed read', () => {
     const input = reader('0001');
     expect(() => input.u32()).toThrow('malformed');
+    expect(input.offset).toBe(0);
     expect(input.u16()).toBe(1);
+    expect(input.offset).toBe(2);
   });
 
   it('returns copies, even from a Buffer-like view', () => {
@@ -132,5 +153,114 @@ describe('Reader', () => {
     const read = new Reader(source, malformed).bytes(2);
     source[0] = 9;
     expect(read).toEqual(bytes(1, 2));
+  });
+});
+
+describe('base64', () => {
+  const ascii = (text: string) => Uint8Array.from(text, (c) => c.charCodeAt(0));
+  const { btoa } = globalThis as unknown as { btoa(data: string): string };
+
+  // RFC 4648 section 10.
+  it.each([
+    ['', ''],
+    ['f', 'Zg=='],
+    ['fo', 'Zm8='],
+    ['foo', 'Zm9v'],
+    ['foob', 'Zm9vYg=='],
+    ['fooba', 'Zm9vYmE='],
+    ['foobar', 'Zm9vYmFy'],
+  ])('encodes and decodes %j as %j', (data, text) => {
+    expect(toBase64(ascii(data))).toBe(text);
+    expect(fromBase64Strict(text)).toEqual(ascii(data));
+  });
+
+  it('agrees with btoa and round-trips every byte value at every length mod 3', () => {
+    const all = Uint8Array.from({ length: 256 }, (_, index) => index);
+    for (const length of [253, 254, 255, 256]) {
+      const data = all.subarray(0, length);
+      const text = toBase64(data);
+      expect(text).toBe(btoa(String.fromCharCode(...data)));
+      expect(fromBase64Strict(text)).toEqual(data);
+    }
+  });
+
+  it.each([
+    ['a length that is no multiple of 4', 'Zg='],
+    ['no padding', 'Zg'],
+    ['nonzero bits under two padding characters', 'Zh=='],
+    ['nonzero bits under one padding character', 'Zm9='],
+    ['three padding characters', 'Z==='],
+    ['only padding', '===='],
+    ['padding before the end', 'Zg==Zm9v'],
+    ['a character after padding', 'Zg=a'],
+    ['a leading space', ' Zg=='],
+    ['a trailing newline', 'Zg==\n'],
+    ['a space inside', 'Zm 9v'],
+    ['the URL-safe alphabet', '-_-_'],
+    ['a character outside ASCII', 'Zm9\u00e9'],
+  ])('refuses %s', (_, text) => {
+    expect(fromBase64Strict(text)).toBeNull();
+  });
+
+  it.each([null, undefined, 1, ascii('Zg==')])('refuses %j, which is not a string', (value) => {
+    expect(fromBase64Strict(value)).toBeNull();
+  });
+});
+
+describe('Writer', () => {
+  it('writes big-endian integers and length-prefixed bytes that Reader reads back', () => {
+    const data = new Writer()
+      .u8(0xfe)
+      .u16(0x1234)
+      .u32(0xdeadbeef)
+      .short(bytes(1, 2))
+      .long(bytes(3))
+      .bytes(bytes(4, 5))
+      .toBytes();
+    expect(toHex(data)).toBe('fe1234deadbeef020102000000010304' + '05');
+    const reader = new Reader(data, () => new Error('short'));
+    expect([reader.u8(), reader.u16(), reader.u32()]).toEqual([0xfe, 0x1234, 0xdeadbeef]);
+    expect(reader.short()).toEqual(bytes(1, 2));
+    expect(reader.long()).toEqual(bytes(3));
+    expect(reader.bytes(2)).toEqual(bytes(4, 5));
+    expect(reader.atEnd).toBe(true);
+  });
+
+  it('writes the largest value of each field', () => {
+    const data = new Writer()
+      .u8(255)
+      .u16(65535)
+      .u32(2 ** 32 - 1)
+      .toBytes();
+    expect(toHex(data)).toBe('ffffffffffffff');
+  });
+
+  it.each([
+    ['u8', (writer: Writer, value: number) => writer.u8(value), 256],
+    ['u16', (writer: Writer, value: number) => writer.u16(value), 65536],
+    ['u32', (writer: Writer, value: number) => writer.u32(value), 2 ** 32],
+  ])('refuses a %s out of range', (_, write, limit) => {
+    for (const value of [-1, limit, 1.5, Number.NaN, Infinity]) {
+      expect(() => write(new Writer(), value)).toThrow(RangeError);
+    }
+  });
+
+  it('refuses a short field over 255 bytes, writing nothing of it', () => {
+    const writer = new Writer().u8(7);
+    expect(() => writer.short(new Uint8Array(256))).toThrow(RangeError);
+    expect(writer.short(new Uint8Array(255)).toBytes()).toHaveLength(1 + 1 + 255);
+  });
+
+  it('copies what it is given', () => {
+    const source = bytes(1, 2);
+    const writer = new Writer().bytes(source).short(source).long(source);
+    source[0] = 9;
+    expect(toHex(writer.toBytes())).toBe('0102' + '020102' + '000000020102');
+  });
+
+  it('refuses bytes that are not a Uint8Array', () => {
+    for (const write of ['bytes', 'short', 'long'] as const) {
+      expect(() => new Writer()[write]([1] as unknown as Uint8Array)).toThrow(TypeError);
+    }
   });
 });

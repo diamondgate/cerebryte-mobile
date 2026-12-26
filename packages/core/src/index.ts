@@ -1,4 +1,14 @@
-export { concatBytes, copyBytes, equalBytes, fromHex, Reader, toHex } from './bytes';
+export {
+  concatBytes,
+  copyBytes,
+  equalBytes,
+  fromBase64Strict,
+  fromHex,
+  Reader,
+  toBase64,
+  toHex,
+  Writer,
+} from './bytes';
 export type {
   CryptoProvider,
   DecapsulationKeyPair,
@@ -7,6 +17,28 @@ export type {
   HpkeSenderContext,
   VectorCryptoProvider,
 } from './crypto/provider';
+export {
+  encodeSealBinding,
+  openSealedBox,
+  parseSealedBox,
+  sealBox,
+  SealedBoxRejection,
+  sealedBoxRejectionReasons,
+  SealingError,
+  sealingErrorReasons,
+} from './protocol/sealed-box';
+export type {
+  OpeningCrypto,
+  OpenOptions,
+  SealBinding,
+  SealedBox,
+  SealedBoxRecipient,
+  SealedBoxRejectionReason,
+  SealingCrypto,
+  SealingErrorReason,
+  SealPurpose,
+  SealRecipient,
+} from './protocol/sealed-box';
 export {
   contentHash,
   parseSignedObject,
@@ -43,3 +75,19 @@ export type {
   VerifierCrypto,
   VerifierPolicy,
 } from './protocol/signed-object-verifier';
+export { SessionFrameError, sessionEnds } from './session/channel';
+export type {
+  InitiatorEvent,
+  InitiatorSession,
+  SessionChannelInit,
+  SessionEnd,
+  SessionFrameFailure,
+} from './session/channel';
+export {
+  FrameRejection,
+  frameRejectionReasons,
+  MAX_FRAME_LENGTH,
+  MAX_PAYLOAD,
+} from './session/frame';
+export type { FrameRejectionReason } from './session/frame';
+export type { SessionRequest, SessionResponse } from './session/message';
