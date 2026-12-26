@@ -15,7 +15,12 @@ import {
   type CarrierAnswer,
   type CoordinatorProblem,
   type SessionCarrier,
+  checkedReason,
+  isRosterChanged,
+  ownMember,
   RequestNotSent,
+  UNRECOGNIZED_REASON,
+  unsignedJsonObject,
 } from './carrier';
 import {
   type InitiatorSession,
@@ -87,7 +92,10 @@ export type ClientFailureDetail =
    * A request frame left the client and no authenticated response came back, for the failure
    * wrapped: the request may or may not have been carried out, and nothing outside the session can
    * settle which. With retry 'same-bytes', the spec has a client that resends send the same bytes
-   * again in a new session; whether to is the caller's.
+   * again in a new session; whether to is the caller's, and a caller that does must pass
+   * `{ resend: true }` to send(), so that the answer to the repeat is read as the engine's client
+   * reads it. Every failure of a resend is outcome_unknown with retry null: it is never sent a
+   * third time.
    */
   | {
       readonly kind: 'outcome_unknown';
@@ -152,6 +160,11 @@ export interface EndedSession {
   readonly reason: ClientSessionEnd;
 }
 
+export interface SendOptions {
+  /** The request's exact bytes were sent before, and may have been carried out: see send(). */
+  readonly resend?: boolean;
+}
+
 export interface SessionClientOptions<SigningKey, DecapsulationKey> {
   readonly crypto: CryptoProvider<SigningKey, DecapsulationKey>;
   readonly identity: SessionIdentity<SigningKey>;
@@ -201,6 +214,33 @@ type Exchanged =
 
 const failure = (detail: ClientFailureDetail, cause?: unknown) =>
   new ClientFailure(detail, cause === undefined ? {} : { cause });
+const outcomeUnknown = (inner: ClientFailure) =>
+  failure({ kind: 'outcome_unknown', failure: inner, retry: null }, inner);
+
+/**
+ * The failure of a resend: outcome_unknown, since the first may have been carried out, with retry
+ * null, so it is never sent a third time. A client closed sent nothing, and says so.
+ */
+function resendFailure(error: ClientFailure): ClientFailure {
+  const { detail } = error;
+  if (detail.kind === 'client_closed') return error;
+  if (detail.kind !== 'outcome_unknown') return outcomeUnknown(error);
+  return detail.retry === null ? error : outcomeUnknown(detail.failure);
+}
+
+/**
+ * The refusal a response is, as the engine's client reads one; null for a 2xx. Its reason comes
+ * from a JSON body's `reason`, checked as every reason is, and is unrecognized_reason otherwise.
+ */
+function refusalOf(response: SessionResponse): CoordinatorProblem | null {
+  if (response.status >= 200 && response.status < 300) return null;
+  const body = unsignedJsonObject(response.body);
+  const reason = body ? ownMember(body, 'reason') : undefined;
+  return {
+    status: response.status,
+    reason: typeof reason === 'string' ? checkedReason(reason) : UNRECOGNIZED_REASON,
+  };
+}
 const unreachable = (cause: unknown) => failure({ kind: 'coordinator_unreachable' }, cause);
 const refused = (problem: CoordinatorProblem) => failure({ kind: 'refused', problem });
 const frameFailure = (error: SessionFrameError) =>
@@ -243,9 +283,26 @@ export class SessionClient<SigningKey, DecapsulationKey> {
    * Sends `request` inside the session, opening one first if none is open, and answers its
    * response, whatever its status. Rejects with ClientFailure. Once a request frame may have left,
    * any failure is outcome_unknown, and the request is never sent again here.
+   *
+   * A caller sending the same bytes again, as an outcome_unknown with retry 'same-bytes' allows,
+   * must pass `{ resend: true }`. The first may have been carried out, so then every failure is
+   * outcome_unknown, and so is every answer outside 2xx but 409 roster_changed, which the
+   * coordinator refuses before recording anything of a request: the repeat, checked again in full,
+   * refused as replayed or for the standing or budget the first spent, says nothing of the first.
    */
-  send(request: SessionRequest): Promise<SessionResponse> {
-    return this.#turn.run(() => this.#send(request));
+  send(request: SessionRequest, options: SendOptions = {}): Promise<SessionResponse> {
+    const resend = options.resend === true;
+    return this.#turn.run(async () => {
+      try {
+        const response = await this.#send(request);
+        const refusal = resend ? refusalOf(response) : null;
+        if (!refusal || isRosterChanged(refusal)) return response;
+        throw outcomeUnknown(refused(refusal));
+      } catch (error) {
+        if (!resend || !(error instanceof ClientFailure)) throw error;
+        throw resendFailure(error);
+      }
+    });
   }
 
   /**

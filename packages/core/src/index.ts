@@ -75,7 +75,12 @@ export type {
   VerifierCrypto,
   VerifierPolicy,
 } from './protocol/signed-object-verifier';
-export { checkedReason, RequestNotSent, UNRECOGNIZED_REASON } from './session/carrier';
+export {
+  checkedReason,
+  isRosterChanged,
+  RequestNotSent,
+  UNRECOGNIZED_REASON,
+} from './session/carrier';
 export type {
   CarrierAnswer,
   CoordinatorProblem,
@@ -101,6 +106,7 @@ export type {
   ClientSessionEnd,
   EndedSession,
   OpenedSession,
+  SendOptions,
   SessionClientClock,
   SessionClientOptions,
 } from './session/client';

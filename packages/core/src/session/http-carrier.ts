@@ -5,14 +5,15 @@
 // operation throws, as the engine's generated client does. Nothing of a body is logged. The hint
 // and refusals are unsigned JSON, read as leniently as the engine's client reads them: only the
 // members used are checked, and any other is ignored. Signed objects pass through as bytes.
-import { utf8Text } from '../protocol/strict-json';
 import {
   type CarrierAnswer,
   type CoordinatorProblem,
   type ResponderHint,
   type SessionCarrier,
   checkedReason,
+  ownMember,
   RequestNotSent,
+  unsignedJsonObject,
 } from './carrier';
 import { MAX_FRAME_LENGTH } from './frame';
 
@@ -130,9 +131,9 @@ export function createDirectHttpCarrier(options: DirectHttpCarrierOptions): Sess
       call('/sessions/responder', { method: 'GET', headers: { accept: JSON_TYPE } }, async (r) => {
         if (r.status !== 200) return refusal(r);
         const hint = jsonObject(await bodyOf(r, JSON_TYPE, JSON_ANSWER_LIMIT));
-        const responder = member(hint, 'responder');
+        const responder = ownMember(hint, 'responder');
         if (typeof responder !== 'string') throw new CarrierError('hint has no responder');
-        if (!Number.isSafeInteger(member(hint, 'suite'))) {
+        if (!Number.isSafeInteger(ownMember(hint, 'suite'))) {
           throw new CarrierError('hint has no integer suite');
         }
         const answer: ResponderHint = { id: responder };
@@ -175,7 +176,10 @@ async function refusal(response: CarrierFetchResponse): Promise<CarrierAnswer<ne
     throw new CarrierError(`undefined status ${String(status)}`);
   }
   const retryAfter = retryAfterOf(response.headers.get('retry-after'));
-  const reason = member(jsonObject(await bodyOf(response, JSON_TYPE, JSON_ANSWER_LIMIT)), 'reason');
+  const reason = ownMember(
+    jsonObject(await bodyOf(response, JSON_TYPE, JSON_ANSWER_LIMIT)),
+    'reason',
+  );
   if (typeof reason !== 'string') throw new CarrierError('refusal has no reason');
   const problem: CoordinatorProblem = {
     status,
@@ -213,23 +217,9 @@ async function bodyOf(
   return body;
 }
 
-/** The JSON object `body` holds; a member given twice is taken at its last, as JSON.parse does. */
+/** The JSON object `body` holds, as the engine's client reads one. */
 function jsonObject(body: Uint8Array): Readonly<Record<string, unknown>> {
-  const text = utf8Text(body);
-  if (text === null) throw new CarrierError('answer is not UTF-8');
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch (cause) {
-    throw new CarrierError('answer is not JSON', { cause });
-  }
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new CarrierError('answer is not a JSON object');
-  }
-  return value as Record<string, unknown>;
-}
-
-/** `object`'s own member `name`, never one it inherits. */
-function member(object: Readonly<Record<string, unknown>>, name: string): unknown {
-  return Object.hasOwn(object, name) ? object[name] : undefined;
+  const object = unsignedJsonObject(body);
+  if (!object) throw new CarrierError('answer is not a JSON object');
+  return object;
 }

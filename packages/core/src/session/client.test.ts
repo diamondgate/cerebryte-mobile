@@ -835,3 +835,93 @@ describe('SessionClient.resumed', () => {
     expectReleased(counts);
   });
 });
+
+describe('SessionClient.send, a resend of the same bytes', () => {
+  const answers: Record<string, SessionResponse> = {
+    '/replayed': {
+      status: 409,
+      contentType: 'application/json',
+      body: Uint8Array.from('{"reason":"replayed","detail":1.5}', (c) => c.charCodeAt(0)),
+    },
+    '/roster-changed': {
+      status: 409,
+      contentType: 'application/json',
+      body: Uint8Array.from('{"reason":"roster_changed"}', (c) => c.charCodeAt(0)),
+    },
+    '/not-json': { status: 500, contentType: 'text/plain', body: Uint8Array.of(0x6f, 0x6b) },
+    '/forged': {
+      status: 503,
+      contentType: 'application/json',
+      body: Uint8Array.from('{"reason":"Forged\\nline"}', (c) => c.charCodeAt(0)),
+    },
+  };
+  const handle = (request: SessionRequest): SessionResponse =>
+    answers[request.path] ?? { status: 201, contentType: null, body: new Uint8Array(0) };
+
+  it('reads a refusal of the repeat as outcome_unknown, carrying the refusal', async () => {
+    const { client } = setup({ handle });
+    const failure = await failureOf(client.send(request('/replayed'), { resend: true }));
+    expect(failure.reason).toBe('outcome_unknown');
+    expect(failure.detail).toMatchObject({ kind: 'outcome_unknown', retry: null });
+    if (failure.detail.kind !== 'outcome_unknown') throw new Error('not outcome_unknown');
+    expect(failure.detail.failure.detail).toEqual({
+      kind: 'refused',
+      problem: { status: 409, reason: 'replayed' },
+    });
+  });
+
+  it('passes 409 roster_changed through, as the response it is', async () => {
+    const { client } = setup({ handle });
+    const response = await client.send(request('/roster-changed'), { resend: true });
+    expect(response).toEqual(answers['/roster-changed']);
+  });
+
+  it('passes a 2xx answer through', async () => {
+    const { client } = setup({ handle });
+    expect((await client.send(request('/created'), { resend: true })).status).toBe(201);
+  });
+
+  it('checks the reason of a refused repeat, unrecognized_reason when there is none', async () => {
+    const { client } = setup({ handle });
+    for (const [path, status] of [
+      ['/not-json', 500],
+      ['/forged', 503],
+    ] as const) {
+      const failure = await failureOf(client.send(request(path), { resend: true }));
+      if (failure.detail.kind !== 'outcome_unknown') throw new Error('not outcome_unknown');
+      expect(failure.detail.failure.detail).toEqual({
+        kind: 'refused',
+        problem: { status, reason: 'unrecognized_reason' },
+      });
+    }
+  });
+
+  it('answers any status as it is to a first send', async () => {
+    const { client } = setup({ handle });
+    expect((await client.send(request('/replayed'))).status).toBe(409);
+    expect((await client.send(request('/replayed'), { resend: false })).status).toBe(409);
+  });
+
+  it('reads every failure of a repeat as outcome_unknown, never to be sent a third time', async () => {
+    const { client, coordinator } = setup({ handle });
+    coordinator.fault('responder', { kind: 'unsent' });
+    const unsent = await failureOf(client.send(request('/created'), { resend: true }));
+    expect(unsent.detail).toMatchObject({ kind: 'outcome_unknown', retry: null });
+    if (unsent.detail.kind !== 'outcome_unknown') throw new Error('not outcome_unknown');
+    expect(unsent.detail.failure.reason).toBe('coordinator_unreachable');
+    await client.send(request('/created'));
+    coordinator.fault('request', { kind: 'refuse', status: 401, reason: 'session_unknown' });
+    const unknown = await failureOf(client.send(request('/created'), { resend: true }));
+    expect(unknown.detail).toMatchObject({ kind: 'outcome_unknown', retry: null });
+    if (unknown.detail.kind !== 'outcome_unknown') throw new Error('not outcome_unknown');
+    expect(unknown.detail.failure.reason).toBe('session_unknown');
+  });
+
+  it('refuses a resend once the client has closed, as client_closed', async () => {
+    const { client } = setup({ handle });
+    await client.close();
+    expect((await failureOf(client.send(request('/x'), { resend: true }))).reason).toBe(
+      'client_closed',
+    );
+  });
+});
