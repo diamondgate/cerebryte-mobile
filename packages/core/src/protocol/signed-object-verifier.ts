@@ -242,6 +242,21 @@ interface CheckState {
   readonly acceptedUnderDevelopmentKey: boolean;
 }
 
+/** How a session verifier runs the checks: see checkSignedObject. */
+export interface SignedObjectCheckMode {
+  /** 'skip' leaves the replay store unread, and the object cannot be committed. */
+  readonly replay: 'check' | 'skip';
+  /** Whether the expected object type may be one of OBJECT_TYPES_WITH_OWN_VERIFIER. */
+  readonly allowOwnVerifierType: boolean;
+}
+
+let checkWith: (
+  verifier: SignedObjectVerifier,
+  encoded: Uint8Array,
+  options: CheckOptions,
+  mode: SignedObjectCheckMode,
+) => Promise<CheckedObject>;
+
 /**
  * Verifies in the engine's order and stops at the first failure, rejecting with a
  * SignedObjectRejection. Only an object that passes everything is recorded against replay, so one
@@ -325,13 +340,28 @@ export class SignedObjectVerifier {
    * expected object type is one of OBJECT_TYPES_WITH_OWN_VERIFIER.
    */
   async check(encoded: Uint8Array, options: CheckOptions): Promise<CheckedObject> {
+    return this.#check(encoded, options, { replay: 'check', allowOwnVerifierType: false });
+  }
+
+  static {
+    checkWith = (verifier, encoded, options, mode) => verifier.#check(encoded, options, mode);
+  }
+
+  async #check(
+    encoded: Uint8Array,
+    options: CheckOptions,
+    mode: SignedObjectCheckMode,
+  ): Promise<CheckedObject> {
     // Copied before the first await, so the bytes checked are the bytes committed.
     const bytes = copyBytes(encoded, 'check: encoded object');
     const { expectedObjectType, signers } = options;
     if (typeof expectedObjectType !== 'string') {
       throw new TypeError('check: expected object type is not a string');
     }
-    if (OBJECT_TYPES_WITH_OWN_VERIFIER.includes(expectedObjectType)) {
+    if (
+      mode.allowOwnVerifierType !== true &&
+      OBJECT_TYPES_WITH_OWN_VERIFIER.includes(expectedObjectType)
+    ) {
       throw new RangeError(`check: ${expectedObjectType} objects need their own verifier`);
     }
     if (!(signers instanceof SignerDirectory)) {
@@ -378,7 +408,10 @@ export class SignedObjectVerifier {
     if (header.issuedAt > plusTolerance(now)) throw reject('not_yet_valid');
     const lastFreshSecond = plusTolerance(header.expiresAt);
     if (now > lastFreshSecond) throw reject('expired');
-    if (await replayStoreCall(() => this.#replayStore.contains(replayKey, now))) {
+    if (
+      mode.replay === 'check' &&
+      (await replayStoreCall(() => this.#replayStore.contains(replayKey, now)))
+    ) {
       throw reject('replayed');
     }
 
@@ -399,6 +432,8 @@ export class SignedObjectVerifier {
       object: parseSignedObject(bytes),
       acceptedUnderDevelopmentKey,
     });
+    // Only an object checked against replay can be recorded against it.
+    if (mode.replay !== 'check') return checked;
     this.#checked.set(checked, {
       encoded: bytes,
       replayKey,
@@ -457,6 +492,23 @@ export class SignedObjectVerifier {
     }
     return (await this.#crypto.verify(new Uint8Array(key), signature, message, context)) === true;
   }
+}
+
+/**
+ * Every check of `verifier.check`, for the verifiers that object types with rules of their own
+ * build on, such as the session handshake's: `allowOwnVerifierType` lets the expected type be one
+ * of OBJECT_TYPES_WITH_OWN_VERIFIER, and replay 'skip' checks an object that is never recorded, as
+ * a session accept and finish are, so it reads nothing from the replay store and cannot be
+ * committed. Such a caller then runs its type's own rules. Internal to the core: not exported from
+ * its index.
+ */
+export function checkSignedObject(
+  verifier: SignedObjectVerifier,
+  encoded: Uint8Array,
+  options: CheckOptions,
+  mode: SignedObjectCheckMode,
+): Promise<CheckedObject> {
+  return checkWith(verifier, encoded, options, mode);
 }
 
 interface Resolved {
