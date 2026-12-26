@@ -1,0 +1,18 @@
+{
+  "name": "@cerebryte-mobile/crypto-native",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The Cerebryte app's native crypto provider, an Expo module for iOS and Android",
+  "license": "Apache-2.0",
+  "main": "src/index.ts",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@cerebryte-mobile/core": "*"
+  },
+  "peerDependencies": {
+    "expo": "*",
+    "react-native": "*"
+  }
+}

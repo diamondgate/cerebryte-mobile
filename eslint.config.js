@@ -4,7 +4,8 @@ import { builtinModules } from 'node:module';
 import tseslint from 'typescript-eslint';
 
 const portable = 'core is pure TypeScript shared by every platform';
-const testOnly = 'packages/core/test holds test-only code, which the core and apps never import';
+const testOnly =
+  'packages/core/test holds test-only code, which the core, the native module and the apps never import';
 const noRuntimePackages =
   'packages/core ships no runtime packages: its cryptography comes from the platform provider';
 const nobleTestOnly = '@noble/* is a devDependency for the core test provider alone';
@@ -69,7 +70,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ['apps/**'],
+    files: ['apps/**', 'packages/crypto-native/**'],
     rules: {
       'no-restricted-imports': [
         'error',
