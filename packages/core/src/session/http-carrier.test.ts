@@ -196,10 +196,24 @@ describe('createDirectHttpCarrier, refusals', () => {
     ['a Problem whose reason is not a string', json('{"reason":7}', 500)],
     ['a Problem that is not JSON', json('{"reason":', 500)],
     ['a hint without its suite', json('{"responder":"coordinator-1"}')],
-    ['a hint with a fractional suite', json('{"responder":"coordinator-1","suite":1.0}')],
-    // The API's JSON is held to I-JSON, as signed bodies are, a member the carrier ignores included.
-    ['a hint with a fraction in a member it ignores', json('{"responder":"a","suite":1,"x":0.5}')],
-    ['a hint whose responder repeats', json('{"responder":"a","responder":"b","suite":1}')],
+    ['a hint with a fractional suite', json('{"responder":"coordinator-1","suite":1.5}')],
+    ['a hint whose suite is a string', json('{"responder":"coordinator-1","suite":"1"}')],
+    [
+      'a hint whose suite is past 2^53',
+      json('{"responder":"coordinator-1","suite":9007199254740992}'),
+    ],
+    ['a hint whose responder is not a string', json('{"responder":7,"suite":1}')],
+    ['a hint that is a JSON array', json('[{"responder":"coordinator-1","suite":1}]')],
+    [
+      'a hint that is not UTF-8',
+      {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+        body: Uint8Array.of(0x7b, 0xff, 0x7d),
+      },
+    ],
+    ['a Problem whose reason is null', json('{"reason":null}', 503)],
+    ['a Problem that is a JSON string', json('"session_unknown"', 401)],
     [
       'a hint of another media type',
       { status: 200, headers: { 'content-type': 'text/plain' }, body: '{}' },
@@ -322,3 +336,44 @@ describe('createDirectHttpCarrier, failures', () => {
 interface EventTargetLike {
   addEventListener(type: 'abort', listener: () => void): void;
 }
+
+describe('createDirectHttpCarrier, unsigned JSON read leniently', () => {
+  it.each([
+    ['a fractional member', '{"reason":"session_capacity","load":0.75}'],
+    ['a member given twice', '{"reason":"session_capacity","detail":"a","detail":"b"}'],
+    ['a member with an exponent', '{"reason":"session_capacity","limits":[1e3,{"x":-2.5E-1}]}'],
+    ['a non-ASCII member name', '{"reason":"session_capacity","d\\u00e9tail":"x"}'],
+    ['an inherited name', '{"__proto__":{"reason":"forged"},"reason":"session_capacity"}'],
+  ])('takes the reason of a Problem with %s', async (_, body) => {
+    const { fetch } = fakeFetch(json(body, 503, { 'Retry-After': '5' }));
+    expect(await carrierOf(fetch).open(Uint8Array.of(1))).toEqual({
+      kind: 'refused',
+      problem: { status: 503, reason: 'session_capacity', retryAfterSeconds: 5 },
+    });
+  });
+
+  it('takes a Problem whose reason is given twice at the last, still checked', async () => {
+    const twice = fakeFetch(json('{"reason":"session_unknown","reason":"Forged\\nline"}', 401));
+    expect(await carrierOf(twice.fetch).exchange(Uint8Array.of(1))).toEqual({
+      kind: 'refused',
+      problem: { status: 401, reason: 'unrecognized_reason' },
+    });
+  });
+
+  it('takes a hint with members it does not use', async () => {
+    const { fetch } = fakeFetch(
+      json(
+        '{"responder":"coordinator-1","suite":1,"later":0.5,"nested":{"a":[1e2]},"suite_name":"x"}',
+      ),
+    );
+    expect(await carrierOf(fetch).responder()).toEqual({
+      kind: 'answer',
+      value: { id: 'coordinator-1' },
+    });
+  });
+
+  it('takes a hint whose suite is written 1.0, which is the integer 1', async () => {
+    const { fetch } = fakeFetch(json('{"responder":"coordinator-1","suite":1.0}'));
+    expect((await carrierOf(fetch).responder()).kind).toBe('answer');
+  });
+});

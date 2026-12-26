@@ -2,8 +2,10 @@
 // API (Sources/CerebryteAPI/openapi.yaml: getSessionResponder, openSession, exchangeSessionFrame)
 // and its APICarrier. The fetch is injected, React Native's or a test's, so the core imports
 // nothing. Each call is sent once and never retried; an answer the API does not define for the
-// operation throws, as the engine's generated client does. Nothing of a body is logged.
-import { decodeBody, StrictJsonBodyRejection } from '../protocol/strict-json';
+// operation throws, as the engine's generated client does. Nothing of a body is logged. The hint
+// and refusals are unsigned JSON, read as leniently as the engine's client reads them: only the
+// members used are checked, and any other is ignored. Signed objects pass through as bytes.
+import { utf8Text } from '../protocol/strict-json';
 import {
   type CarrierAnswer,
   type CoordinatorProblem,
@@ -127,9 +129,13 @@ export function createDirectHttpCarrier(options: DirectHttpCarrierOptions): Sess
     responder: () =>
       call('/sessions/responder', { method: 'GET', headers: { accept: JSON_TYPE } }, async (r) => {
         if (r.status !== 200) return refusal(r);
-        const body = await bodyOf(r, JSON_TYPE, JSON_ANSWER_LIMIT);
-        const hint = decodeJson(body, { responder: 'string', suite: 'integer' } as const);
-        const answer: ResponderHint = { id: hint.responder };
+        const hint = jsonObject(await bodyOf(r, JSON_TYPE, JSON_ANSWER_LIMIT));
+        const responder = member(hint, 'responder');
+        if (typeof responder !== 'string') throw new CarrierError('hint has no responder');
+        if (!Number.isSafeInteger(member(hint, 'suite'))) {
+          throw new CarrierError('hint has no integer suite');
+        }
+        const answer: ResponderHint = { id: responder };
         return { kind: 'answer', value: answer };
       }),
     open: (hello) =>
@@ -169,8 +175,8 @@ async function refusal(response: CarrierFetchResponse): Promise<CarrierAnswer<ne
     throw new CarrierError(`undefined status ${String(status)}`);
   }
   const retryAfter = retryAfterOf(response.headers.get('retry-after'));
-  const body = await bodyOf(response, JSON_TYPE, JSON_ANSWER_LIMIT);
-  const { reason } = decodeJson(body, { reason: 'string' } as const);
+  const reason = member(jsonObject(await bodyOf(response, JSON_TYPE, JSON_ANSWER_LIMIT)), 'reason');
+  if (typeof reason !== 'string') throw new CarrierError('refusal has no reason');
   const problem: CoordinatorProblem = {
     status,
     reason: checkedReason(reason),
@@ -207,16 +213,23 @@ async function bodyOf(
   return body;
 }
 
-function decodeJson<Required extends Record<string, 'string' | 'integer'>>(
-  body: Uint8Array,
-  required: Required,
-) {
+/** The JSON object `body` holds; a member given twice is taken at its last, as JSON.parse does. */
+function jsonObject(body: Uint8Array): Readonly<Record<string, unknown>> {
+  const text = utf8Text(body);
+  if (text === null) throw new CarrierError('answer is not UTF-8');
+  let value: unknown;
   try {
-    return decodeBody(body, { required, unknown: 'ignored' });
-  } catch (error) {
-    if (error instanceof StrictJsonBodyRejection) {
-      throw new CarrierError(`answer is not the JSON the API defines (${error.reason})`);
-    }
-    throw error;
+    value = JSON.parse(text);
+  } catch (cause) {
+    throw new CarrierError('answer is not JSON', { cause });
   }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new CarrierError('answer is not a JSON object');
+  }
+  return value as Record<string, unknown>;
+}
+
+/** `object`'s own member `name`, never one it inherits. */
+function member(object: Readonly<Record<string, unknown>>, name: string): unknown {
+  return Object.hasOwn(object, name) ? object[name] : undefined;
 }

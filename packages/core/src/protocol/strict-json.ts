@@ -300,7 +300,7 @@ function utf8Of(scalar: number): number[] {
 }
 
 /** Well-formed UTF-8 (Unicode table 3-7): no overlong form, surrogate or scalar past U+10FFFF. */
-function isWellFormedUtf8(bytes: readonly number[]): boolean {
+function isWellFormedUtf8(bytes: ArrayLike<number>): boolean {
   let index = 0;
   const continuation = (low = 0x80, high = 0xbf) => {
     const byte = bytes[index++];
@@ -321,6 +321,11 @@ function isWellFormedUtf8(bytes: readonly number[]): boolean {
     if (!ok) return false;
   }
   return true;
+}
+
+/** The text `bytes` hold, when they are well-formed UTF-8; null otherwise. */
+export function utf8Text(bytes: Uint8Array): string | null {
+  return isWellFormedUtf8(bytes) ? decodeUtf8(bytes) : null;
 }
 
 /** Text of well-formed UTF-8, which the scan has checked. */
