@@ -18,7 +18,7 @@ class CerebryteCryptoModule : Module() {
 
     AsyncFunction("sha512") { data: ByteArray -> Hashes.sha512(data) }
 
-    AsyncFunction("randomBytes") { length: Int -> SecureRandomBytes.bytes(length) }
+    AsyncFunction("randomBytes") { length: Double -> SecureRandomBytes.bytes(length) }
 
     // Synchronous, as the session client reads its clock.
     Function("elapsedMilliseconds") { ElapsedClock.milliseconds() }

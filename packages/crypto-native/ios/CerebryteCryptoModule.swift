@@ -14,8 +14,8 @@ public class CerebryteCryptoModule: Module {
       Hashes.sha512(data)
     }
 
-    AsyncFunction("randomBytes") { (length: Int) throws -> Data in
-      try SecureRandom.bytes(count: length)
+    AsyncFunction("randomBytes") { (length: Double) throws -> Data in
+      try SecureRandom.bytes(length: length)
     }
 
     // Synchronous, as the session client reads its clock.
