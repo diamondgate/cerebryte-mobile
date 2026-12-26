@@ -110,6 +110,11 @@ export class Reader {
     return this.#offset === this.#bytes.length;
   }
 
+  /** How many bytes have been read. */
+  get offset(): number {
+    return this.#offset;
+  }
+
   /** A copy of the next `count` bytes. */
   bytes(count: number): Uint8Array<ArrayBuffer> {
     const remaining = this.#bytes.length - this.#offset;

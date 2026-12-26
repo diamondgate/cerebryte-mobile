@@ -138,7 +138,9 @@ describe('Reader', () => {
   it('does not advance on a failed read', () => {
     const input = reader('0001');
     expect(() => input.u32()).toThrow('malformed');
+    expect(input.offset).toBe(0);
     expect(input.u16()).toBe(1);
+    expect(input.offset).toBe(2);
   });
 
   it('returns copies, even from a Buffer-like view', () => {

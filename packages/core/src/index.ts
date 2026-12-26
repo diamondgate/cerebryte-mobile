@@ -34,6 +34,19 @@ export type {
   SignedObjectRejectionReason,
   SignerReference,
 } from './protocol/signed-object';
+export {
+  encodeSealBinding,
+  parseSealedBox,
+  SealedBoxRejection,
+  sealedBoxRejectionReasons,
+} from './protocol/sealed-box';
+export type {
+  SealBinding,
+  SealedBox,
+  SealedBoxRecipient,
+  SealedBoxRejectionReason,
+  SealPurpose,
+} from './protocol/sealed-box';
 export { signSignedObject } from './protocol/signed-object-signer';
 export type {
   SignedObjectDraft,
