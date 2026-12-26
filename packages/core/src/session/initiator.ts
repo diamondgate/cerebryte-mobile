@@ -14,8 +14,16 @@ import type {
 import { contentHash, isTokenString, parseSignedObject } from '../protocol/signed-object';
 import type { SignedObject } from '../protocol/signed-object';
 import { signSignedObject } from '../protocol/signed-object-signer';
-import { type VerifierClock, wholeSeconds } from '../protocol/signed-object-verifier';
+import { wholeSeconds } from '../protocol/signed-object-verifier';
 import { InitiatorSession } from './channel';
+import {
+  type HandshakeClock,
+  type HandshakeClockOffset,
+  type HandshakeStart,
+  elapsedSince,
+  handshakeClockOffset,
+  handshakeStart,
+} from './clock-offset';
 import { sealFrame } from './frame';
 import {
   ACCEPT_BODY,
@@ -47,8 +55,11 @@ export interface SessionInitiatorOptions<SigningKey, DecapsulationKey> {
   readonly responder: string;
   /** The roster the hello is signed under and the accept checked under. */
   readonly roster: SessionRosterSnapshot;
-  /** What the hello and finish are issued at and the accept is judged by. */
-  readonly clock: VerifierClock;
+  /**
+   * What the hello and finish are issued at and the accept is judged by, and the monotonic clock
+   * the handshake is timed on for the clock offset.
+   */
+  readonly clock: HandshakeClock;
 }
 
 /** An accept that passed: the open session, and the finish frame to send. */
@@ -58,11 +69,15 @@ export interface AcceptedSession {
   readonly finish: Uint8Array;
   /** The accept was checked under a roster accepted under the development key. */
   readonly acceptedUnderDevelopmentKey: boolean;
+  /** The responder's clock less the initiator's, as the handshake showed it (time.md, "Sessions"). */
+  readonly clockOffset: HandshakeClockOffset;
 }
 
 /** An accept that passed every check but the encapsulation, which needs Ki. */
 interface CheckedAccept {
   readonly acceptHash: Uint8Array;
+  /** The accept's issued_at, the responder's clock. */
+  readonly issuedAt: bigint;
   readonly responderKey: Uint8Array;
   readonly encapsulation: Uint8Array;
   readonly acceptedUnderDevelopmentKey: boolean;
@@ -76,6 +91,7 @@ export class SessionInitiator<SigningKey, DecapsulationKey> {
   readonly #helloHash: Uint8Array;
   readonly #verifier: HandshakeVerifier;
   readonly #mutex = new Mutex();
+  readonly #start: HandshakeStart;
   /** Ki, until an accept passes or the handshake is released. */
   #ki: DecapsulationKeyPair<DecapsulationKey> | null;
 
@@ -84,8 +100,10 @@ export class SessionInitiator<SigningKey, DecapsulationKey> {
     hello: Uint8Array,
     helloHash: Uint8Array,
     ki: DecapsulationKeyPair<DecapsulationKey>,
+    start: HandshakeStart,
   ) {
     this.responder = options.responder;
+    this.#start = start;
     this.#options = options;
     this.#hello = hello;
     this.#helloObject = parseSignedObject(hello);
@@ -110,6 +128,7 @@ export class SessionInitiator<SigningKey, DecapsulationKey> {
   ): Promise<SessionInitiator<SigningKey, DecapsulationKey>> {
     checkOptions(options);
     const { crypto } = options;
+    const start = handshakeStart(options.clock);
     let ki: DecapsulationKeyPair<DecapsulationKey>;
     try {
       ki = await crypto.generateDecapsulationKey();
@@ -122,23 +141,27 @@ export class SessionInitiator<SigningKey, DecapsulationKey> {
         'session-hello',
         encodeHelloBody(options.responder, ki.publicKey),
       );
-      return await SessionInitiator.fromSignedHello(hello, ki, options);
+      return await SessionInitiator.fromSignedHello(hello, ki, options, start);
     } catch (error) {
       await crypto.releaseDecapsulationKey(ki.privateKey).catch(() => undefined);
       throw error;
     }
   }
 
-  /** @internal From a hello already signed with Ki, as the vectors give one. */
+  /**
+   * @internal From a hello already signed with Ki, as the vectors give one, made at `start`: by
+   * default, now.
+   */
   static async fromSignedHello<SigningKey, DecapsulationKey>(
     hello: Uint8Array,
     ki: DecapsulationKeyPair<DecapsulationKey>,
     options: SessionInitiatorOptions<SigningKey, DecapsulationKey>,
+    start: HandshakeStart = handshakeStart(options.clock),
   ): Promise<SessionInitiator<SigningKey, DecapsulationKey>> {
     checkOptions(options);
     const bytes = copyBytes(hello, 'initiator: hello');
     const helloHash = await contentHash(options.crypto, parseSignedObject(bytes));
-    return new SessionInitiator(options, bytes, helloHash, ki);
+    return new SessionInitiator(options, bytes, helloHash, ki, start);
   }
 
   /** The signed hello, to send as it is. */
@@ -210,6 +233,7 @@ export class SessionInitiator<SigningKey, DecapsulationKey> {
     }
     return {
       acceptHash: await contentHash(crypto, checked.object),
+      issuedAt: header.issuedAt,
       responderKey: fields.public_key,
       encapsulation: fields.encapsulation,
       acceptedUnderDevelopmentKey: checked.acceptedUnderDevelopmentKey,
@@ -266,6 +290,11 @@ export class SessionInitiator<SigningKey, DecapsulationKey> {
         throw new SessionRejection('sealing_failed', { cause });
       }
       if (!frame) throw new SessionRejection('sealing_failed');
+      const clockOffset = handshakeClockOffset(
+        this.#start.helloAtMilliseconds,
+        elapsedSince(this.#start, this.#options.clock),
+        checked.issuedAt,
+      );
       const session = new InitiatorSession({
         sessionId,
         sender: sender.context,
@@ -277,6 +306,7 @@ export class SessionInitiator<SigningKey, DecapsulationKey> {
         session,
         finish: frame,
         acceptedUnderDevelopmentKey: checked.acceptedUnderDevelopmentKey,
+        clockOffset,
       };
     } catch (error) {
       await Promise.allSettled([recipient.release(), sender?.context.release()]);

@@ -10,6 +10,7 @@ import {
   ManualClock,
   MemoryReplayStore,
 } from '../../test/signed-object.fixtures';
+import { SessionClock } from '../../test/session-clock';
 import { PendingSession, SessionResponder } from '../../test/session-responder';
 import { vectorRoster } from '../../test/session-roster.fixture';
 import { vectorProvider } from '../../test/vector-provider';
@@ -288,7 +289,7 @@ async function vectorHandshake(helloName: string) {
     identity: { id: vector.initiator, key: throwawayInitiatorKey.handle },
     responder,
     roster,
-    clock: vectorClock(),
+    clock: new SessionClock(BigInt(vector.now)),
   });
 }
 

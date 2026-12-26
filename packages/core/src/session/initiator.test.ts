@@ -11,6 +11,7 @@ import {
   NOW,
   unsignedObject,
 } from '../../test/signed-object.fixtures';
+import { SessionClock } from '../../test/session-clock';
 import { SessionResponder } from '../../test/session-responder';
 import {
   type ThrowawayRoster,
@@ -44,7 +45,7 @@ function options(crypto: VectorProvider = vectorProvider) {
     identity: { id: 'phone', key: key.handle },
     responder: 'coordinator-1',
     roster: snapshotOf(fleet.document),
-    clock: new ManualClock(NOW),
+    clock: new SessionClock(NOW),
   };
 }
 
@@ -357,5 +358,30 @@ describe('SessionInitiator.accept', () => {
     // Ki was kept, so the same accept passes once the library recovers.
     failing = false;
     expect(await reason(initiator.accept(pending.accept))).toBe('ok');
+  });
+});
+
+describe('the clock offset an accept shows', () => {
+  it('is the responder clock less the initiator, from the accept and the monotonic span', async () => {
+    const base = options();
+    const clock = new SessionClock(NOW);
+    clock.milliseconds += 400;
+    const initiator = await SessionInitiator.create({ ...base, clock });
+    // The responder's clock is 45 s ahead; the accept takes 20 ms to come back, during which the
+    // initiator's wall clock steps 60 s, which moves nothing.
+    const key = fleet.keys.get('coordinator-1');
+    if (!key) throw new Error('no key');
+    const responder = new SessionResponder({
+      crypto: vectorProvider,
+      identity: { id: 'coordinator-1', key: key.handle },
+      roster: snapshotOf(fleet.document),
+      clock: new ManualClock(NOW + 45n),
+      replayStore: new MemoryReplayStore(),
+    });
+    const pending = await responder.accept(initiator.hello);
+    clock.elapsed += 20;
+    clock.milliseconds += 60_000;
+    const { clockOffset } = await initiator.accept(pending.accept);
+    expect(clockOffset).toEqual({ offsetSeconds: 45n, boundSeconds: 1n });
   });
 });
