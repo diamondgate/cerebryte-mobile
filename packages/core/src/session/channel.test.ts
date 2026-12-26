@@ -13,7 +13,12 @@ import {
   SessionFrameError,
 } from './channel';
 import { MAX_FRAME_LENGTH, MAX_PAYLOAD, openFrame, parseFrame, sealFrame } from './frame';
-import { type SessionRequest, type SessionResponse, encodeSessionRequest } from './message';
+import {
+  type SessionRequest,
+  type SessionResponse,
+  encodeSessionRequest,
+  encodeSessionResponse,
+} from './message';
 
 const objects: Record<string, string> = vector.objects;
 const object = (name: string) => bytes(objects[name] ?? '');
@@ -82,11 +87,24 @@ const ranCases = new Set<string>();
 const usedObjects = new Set<string>();
 
 /**
+ * A second context for the direction a session opens, set up from the same key, encapsulation and
+ * info. The test opens in it each frame the session opened, in the same order, so the two stay in
+ * step and the test reads the plaintext message bytes the session took: the hex of a frame's
+ * payload.
+ */
+async function plaintextReader(seed: string, encapsulation: Uint8Array, info: string) {
+  const { privateKey } = await vectorProvider.decapsulationKeyFromSeed(bytes(seed));
+  const context = await vectorProvider.setupRecipient(privateKey, encapsulation, fromHex(info));
+  return async (frame: Uint8Array) => toHex(await openFrame(context, parseFrame(frame)));
+}
+
+/**
  * The responder's session once the handshake's finish opened it: the i2r context set up with Kr
  * from the finish frame's encapsulation and the handshake's i2r info, the finish opened as frame 0.
- * Its responses are sealed in a throwaway r2i context, which nothing here opens.
+ * Its responses are sealed in a throwaway r2i context, which nothing here opens. With it, a
+ * plaintext reader past the finish.
  */
-async function vectorResponder(): Promise<ResponderSession> {
+async function vectorResponder() {
   const { privateKey } = await vectorProvider.decapsulationKeyFromSeed(bytes(vector.kr_seed));
   const finish = parseFrame(object('finish'));
   expect(finish.header).toEqual({ type: 'finish', sessionId: SESSION, counter: 0 });
@@ -99,22 +117,25 @@ async function vectorResponder(): Promise<ResponderSession> {
   const finishObject = parseSignedObject(await openFrame(recipient, finish));
   expect(finishObject.header.objectType).toBe('session-finish');
   usedObjects.add(handshake.finish);
-  return new ResponderSession({
+  const plaintext = await plaintextReader(vector.kr_seed, finish.encapsulation, handshake.i2r_info);
+  await plaintext(object('finish'));
+  const session = new ResponderSession({
     sessionId: SESSION,
     sender: await throwawaySender(fromHex(handshake.r2i_info)),
     recipient,
     sent: 0,
     received: 1,
   });
+  return { session, plaintext };
 }
 
 /**
  * The initiator's session once it checked the handshake's accept: the r2i context set up with Ki
  * from the accept's encapsulation and the handshake's r2i info. The accept is not verified here;
  * its body is read with JSON.parse for the encapsulation alone. Its requests are sealed in a
- * throwaway i2r context, from frame 1, as the finish was frame 0.
+ * throwaway i2r context, from frame 1, as the finish was frame 0. With it, a plaintext reader.
  */
-async function vectorInitiator(): Promise<InitiatorSession> {
+async function vectorInitiator() {
   const { privateKey } = await vectorProvider.decapsulationKeyFromSeed(bytes(vector.ki_seed));
   const accept = parseSignedObject(object('accept'));
   expect(accept.header.objectType).toBe('session-accept');
@@ -130,13 +151,17 @@ async function vectorInitiator(): Promise<InitiatorSession> {
     fromHex(handshake.r2i_info),
   );
   usedObjects.add(handshake.accept);
-  return new InitiatorSession({
+  const session = new InitiatorSession({
     sessionId: SESSION,
     sender: await throwawaySender(fromHex(handshake.i2r_info)),
     recipient,
     sent: 1,
     received: 0,
   });
+  return {
+    session,
+    plaintext: await plaintextReader(vector.ki_seed, encapsulation, handshake.r2i_info),
+  };
 }
 
 const requestOf = (fields: VectorRequest): SessionRequest => ({
@@ -154,13 +179,15 @@ const responseOf = (fields: VectorResponse): SessionResponse => ({
 // As the engine's SessionVectorTests: each case's steps given in order to a fresh session.
 describe('session vectors, requests side', () => {
   it.each(requestCases.map((c) => [c.name, c] as const))('%s', async (name, vectorCase) => {
-    const responder = await vectorResponder();
+    const { session: responder, plaintext } = await vectorResponder();
     for (const step of vectorCase.steps) {
       const result = await outcome(responder.open(object(step.object)));
       usedObjects.add(step.object);
       if (step.expect === 'opened') {
         if (!step.request || !step.message) throw new Error(`${name}: no message`);
         expect(result).toEqual({ kind: 'request', request: requestOf(step.request) });
+        // The message bytes the frame carried, and the decoded request encoded again.
+        expect(await plaintext(object(step.object))).toBe(step.message);
         if (typeof result === 'string' || result.kind !== 'request') continue;
         expect(toHex(encodeSessionRequest(result.request) ?? new Uint8Array(0))).toBe(step.message);
         await responder.seal(RESPONSE);
@@ -176,7 +203,7 @@ describe('session vectors, requests side', () => {
 
 describe('session vectors, responses side', () => {
   it.each(responseCases.map((c) => [c.name, c] as const))('%s', async (name, vectorCase) => {
-    const initiator = await vectorInitiator();
+    const { session: initiator, plaintext } = await vectorInitiator();
     let inFlight = false;
     for (const step of vectorCase.steps) {
       if (!inFlight) await initiator.seal(REQUEST);
@@ -184,8 +211,14 @@ describe('session vectors, responses side', () => {
       const result = await outcome(initiator.open(object(step.object)));
       usedObjects.add(step.object);
       if (step.expect === 'opened') {
-        if (!step.response) throw new Error(`${name}: no response`);
+        if (!step.response || !step.message) throw new Error(`${name}: no message`);
         expect(result).toEqual({ kind: 'response', response: responseOf(step.response) });
+        // The message bytes the frame carried, and the decoded response encoded again.
+        expect(await plaintext(object(step.object))).toBe(step.message);
+        if (typeof result === 'string' || result.kind !== 'response') continue;
+        expect(toHex(encodeSessionResponse(result.response) ?? new Uint8Array(0))).toBe(
+          step.message,
+        );
         inFlight = false;
       } else if (step.expect === 'closed') {
         expect(result).toEqual({ kind: 'closed' });
