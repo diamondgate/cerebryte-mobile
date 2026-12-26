@@ -17,10 +17,21 @@ import {
 } from './carrier';
 import { MAX_FRAME_LENGTH } from './frame';
 
+/** A reader of a fetch answer's body stream, as far as the carrier reads one. */
+export interface CarrierBodyReader {
+  read(): Promise<{ readonly done: boolean; readonly value?: unknown }>;
+  cancel(reason?: unknown): Promise<void>;
+}
+
 /** What the carrier reads of a fetch answer. */
 export interface CarrierFetchResponse {
   readonly status: number;
   readonly headers: { get(name: string): string | null };
+  /**
+   * The body as a stream, where the fetch gives one: read through its reader, it is cut off at the
+   * answer's limit. React Native's fetch gives none.
+   */
+  readonly body?: { getReader(): CarrierBodyReader } | null;
   arrayBuffer(): Promise<ArrayBuffer>;
 }
 
@@ -42,7 +53,12 @@ export interface DirectHttpCarrierOptions {
   /** The coordinator's API root: http or https, a host, an optional path, no query or fragment. */
   readonly baseUrl: string;
   readonly fetch: CarrierFetch;
-  /** How long a call may take, its answer's body included, in milliseconds. */
+  /**
+   * How long a call may take, its answer's body included, in milliseconds. A call still running
+   * then rejects as timed out, whether or not the fetch heeds its AbortSignal. With no body stream,
+   * an answer that declares no length is read whole before it is measured, so only this bounds how
+   * long, and how much, it is read for.
+   */
   readonly timeoutMs: number;
   /**
    * Whether `error`, thrown by fetch, certainly means nothing of the call left the device, as a
@@ -89,7 +105,11 @@ export function createDirectHttpCarrier(options: DirectHttpCarrierOptions): Sess
   const classifyNotSent = options.classifyNotSent ?? (() => false);
   const timers = globalThis as unknown as Timers;
 
-  /** Runs one call under the timeout: `read` takes the answer, its body included. */
+  /**
+   * Runs one call under the timeout: `read` takes the answer, its body included. The call races the
+   * deadline, so a fetch or a body that ignores its AbortSignal still rejects in time; whatever it
+   * settles to later is dropped.
+   */
   async function call<T>(
     path: string,
     init: Pick<CarrierFetchInit, 'method' | 'headers' | 'body'>,
@@ -97,11 +117,15 @@ export function createDirectHttpCarrier(options: DirectHttpCarrierOptions): Sess
   ): Promise<T> {
     const controller = new timers.AbortController();
     let timedOut = false;
-    const timer = timers.setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, timeoutMs);
-    try {
+    let timer: unknown;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = timers.setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+        reject(new CarrierError('timed out'));
+      }, timeoutMs);
+    });
+    const work = (async () => {
       let response: CarrierFetchResponse;
       try {
         response = await fetch(`${root}${path}`, {
@@ -115,12 +139,11 @@ export function createDirectHttpCarrier(options: DirectHttpCarrierOptions): Sess
         if (!timedOut && classifyNotSent(cause)) throw new RequestNotSent({ cause });
         throw new CarrierError(timedOut ? 'timed out' : 'fetch failed', { cause });
       }
-      try {
-        return await read(response);
-      } catch (error) {
-        if (timedOut) throw new CarrierError('timed out', { cause: error });
-        throw error;
-      }
+      return read(response);
+    })();
+    work.catch(() => undefined);
+    try {
+      return await Promise.race([work, deadline]);
     } finally {
       timers.clearTimeout(timer);
     }
@@ -189,14 +212,14 @@ async function refusal(response: CarrierFetchResponse): Promise<CarrierAnswer<ne
   return { kind: 'refused', problem };
 }
 
-/** Retry-After as the API defines it, whole seconds; absent is undefined, anything else throws. */
+/**
+ * Retry-After in whole seconds: a plain non-negative integer, at most 2^53 - 1. Anything else, a
+ * sign, a fraction or an HTTP date included, is taken as absent.
+ */
 function retryAfterOf(header: string | null): number | undefined {
-  if (header === null) return undefined;
-  const value = header.trim();
-  if (!/^[+-]?\d{1,16}$/.test(value) || !Number.isSafeInteger(Number(value))) {
-    throw new CarrierError('Retry-After is not whole seconds');
-  }
-  return Number(value) + 0;
+  const value = header?.trim();
+  if (value === undefined || !/^\d+$/.test(value)) return undefined;
+  return Math.min(Number(value), Number.MAX_SAFE_INTEGER);
 }
 
 /** The body, once its media type is `type` and it is at most `limit` bytes. */
@@ -212,8 +235,37 @@ async function bodyOf(
   if (declared !== null && (!/^\d+$/.test(declared.trim()) || Number(declared) > limit)) {
     throw new CarrierError('answer is too large');
   }
+  const stream = response.body;
+  if (stream && typeof stream.getReader === 'function') return readUpTo(stream.getReader(), limit);
   const body = new Uint8Array(await response.arrayBuffer());
   if (body.length > limit) throw new CarrierError('answer is too large');
+  return body;
+}
+
+/** Reads a body stream to its end, cancelling it once past `limit` bytes. */
+async function readUpTo(reader: CarrierBodyReader, limit: number): Promise<Uint8Array> {
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!(value instanceof Uint8Array)) {
+      await reader.cancel().catch(() => undefined);
+      throw new CarrierError('answer body is not bytes');
+    }
+    length += value.length;
+    if (length > limit) {
+      await reader.cancel().catch(() => undefined);
+      throw new CarrierError('answer is too large');
+    }
+    chunks.push(value);
+  }
+  const body = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.length;
+  }
   return body;
 }
 

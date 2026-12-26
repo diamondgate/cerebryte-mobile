@@ -163,11 +163,26 @@ describe('createDirectHttpCarrier, refusals', () => {
     });
   });
 
-  it.each(['soon', '1.5', 'Wed, 21 Oct 2026 07:28:00 GMT', '', '99999999999999999'])(
-    'throws on a Retry-After of %j',
+  it.each([
+    ['0', 0],
+    [' 7 ', 7],
+    ['99999999999999999999', Number.MAX_SAFE_INTEGER],
+  ])('takes a Retry-After of %j as %s', async (value, seconds) => {
+    const { fetch } = fakeFetch(problem(503, 'session_capacity', { 'retry-after': value }));
+    expect(await carrierOf(fetch).open(Uint8Array.of(1))).toEqual({
+      kind: 'refused',
+      problem: { status: 503, reason: 'session_capacity', retryAfterSeconds: seconds },
+    });
+  });
+
+  it.each(['-5', '+5', '-0', 'soon', '1.5', '1e3', 'Wed, 21 Oct 2026 07:28:00 GMT', ''])(
+    'takes a Retry-After of %j as absent',
     async (value) => {
       const { fetch } = fakeFetch(problem(503, 'session_capacity', { 'retry-after': value }));
-      await expect(carrierOf(fetch).open(Uint8Array.of(1))).rejects.toThrow(CarrierError);
+      expect(await carrierOf(fetch).open(Uint8Array.of(1))).toEqual({
+        kind: 'refused',
+        problem: { status: 503, reason: 'session_capacity' },
+      });
     },
   );
 
@@ -375,5 +390,125 @@ describe('createDirectHttpCarrier, unsigned JSON read leniently', () => {
   it('takes a hint whose suite is written 1.0, which is the integer 1', async () => {
     const { fetch } = fakeFetch(json('{"responder":"coordinator-1","suite":1.0}'));
     expect((await carrierOf(fetch).responder()).kind).toBe('answer');
+  });
+});
+
+/** A body stream of `chunks`, recording how much was read and whether it was cancelled. */
+function streamed(chunks: unknown[]) {
+  const state = { reads: 0, cancelled: false, arrayBuffer: false };
+  const reader = {
+    read: async () => {
+      state.reads++;
+      const value = chunks.shift();
+      return value === undefined ? { done: true } : { done: false, value };
+    },
+    cancel: async () => {
+      state.cancelled = true;
+    },
+  };
+  const answer = (type: string): CarrierFetchResponse => ({
+    status: 200,
+    headers: { get: (name) => (name === 'content-type' ? type : null) },
+    body: { getReader: () => reader },
+    arrayBuffer: async () => {
+      state.arrayBuffer = true;
+      return new ArrayBuffer(0);
+    },
+  });
+  return { state, answer };
+}
+
+describe('createDirectHttpCarrier, body streams', () => {
+  const FRAME = 'application/vnd.cerebryte.session-frame';
+
+  it('reads a body through its stream, never arrayBuffer', async () => {
+    const { state, answer } = streamed([Uint8Array.of(1, 2), Uint8Array.of(3)]);
+    const http = carrierOf(async () => answer(FRAME));
+    expect(await http.exchange(Uint8Array.of(1))).toEqual({
+      kind: 'answer',
+      value: Uint8Array.of(1, 2, 3),
+    });
+    expect(state.arrayBuffer).toBe(false);
+  });
+
+  it('stops at the limit and cancels the stream, reading no further', async () => {
+    const half = new Uint8Array(ACCEPT_LIMIT / 2);
+    const chunks = [half, half, Uint8Array.of(0), half, half];
+    const { state, answer } = streamed(chunks);
+    const http = carrierOf(async () => answer('application/vnd.cerebryte.signed-object'));
+    await expect(http.open(Uint8Array.of(1))).rejects.toThrow('too large');
+    expect(state.cancelled).toBe(true);
+    expect(state.reads).toBe(3);
+  });
+
+  it('takes a streamed body of exactly the limit', async () => {
+    const { answer } = streamed([new Uint8Array(ACCEPT_LIMIT)]);
+    const http = carrierOf(async () => answer('application/vnd.cerebryte.signed-object'));
+    expect((await http.open(Uint8Array.of(1))).kind).toBe('answer');
+  });
+
+  it('refuses a stream that yields anything but bytes', async () => {
+    const { state, answer } = streamed(['text']);
+    await expect(carrierOf(async () => answer(FRAME)).exchange(Uint8Array.of(1))).rejects.toThrow(
+      'not bytes',
+    );
+    expect(state.cancelled).toBe(true);
+  });
+
+  it('falls back to arrayBuffer where there is no stream', async () => {
+    let read = false;
+    const http = carrierOf(async () => ({
+      status: 200,
+      headers: { get: (name) => (name === 'content-type' ? FRAME : null) },
+      body: null,
+      arrayBuffer: async () => {
+        read = true;
+        return Uint8Array.of(7).buffer;
+      },
+    }));
+    expect(await http.exchange(Uint8Array.of(1))).toEqual({
+      kind: 'answer',
+      value: Uint8Array.of(7),
+    });
+    expect(read).toBe(true);
+  });
+});
+
+describe('createDirectHttpCarrier, a fetch that ignores its signal', () => {
+  const never = <T>() => new Promise<T>(() => undefined);
+
+  it('rejects as timed out when fetch never settles', async () => {
+    const http = createDirectHttpCarrier({
+      baseUrl: 'https://coordinator.example.com',
+      fetch: () => never(),
+      timeoutMs: 5,
+      classifyNotSent: () => true,
+    });
+    const error = await http.exchange(Uint8Array.of(1)).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(CarrierError);
+    expect(error).not.toBeInstanceOf(RequestNotSent);
+    expect((error as Error).message).toContain('timed out');
+  });
+
+  it('rejects as timed out when the body never finishes, streamed or not', async () => {
+    const FRAME = 'application/vnd.cerebryte.session-frame';
+    const headers = { get: (name: string) => (name === 'content-type' ? FRAME : null) };
+    const answers: CarrierFetchResponse[] = [
+      { status: 200, headers, arrayBuffer: () => never() },
+      {
+        status: 200,
+        headers,
+        body: { getReader: () => ({ read: () => never(), cancel: async () => undefined }) },
+        arrayBuffer: () => never(),
+      },
+    ];
+    for (const answer of answers) {
+      const http = createDirectHttpCarrier({
+        baseUrl: 'https://coordinator.example.com',
+        fetch: async () => answer,
+        timeoutMs: 5,
+      });
+      await expect(http.exchange(Uint8Array.of(1))).rejects.toThrow('timed out');
+    }
   });
 });
