@@ -272,7 +272,7 @@ class SessionChannel {
    * inside the mutex.
    *
    * Only an ending releases the contexts. A session dropped while open keeps its keys until the
-   * garbage collector takes it, if ever, so the client (PR 3b) must close() every session it
+   * garbage collector takes it, if ever, so the session client must close() every session it
    * abandons, a failed or replaced one included.
    */
   async #finish(end: SessionEnd, cause?: unknown): Promise<SessionFrameError> {
