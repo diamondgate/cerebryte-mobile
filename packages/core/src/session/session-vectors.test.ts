@@ -8,12 +8,21 @@ import {
   bytes,
   compositeKey,
   ManualClock,
+  MemoryReplayStore,
 } from '../../test/signed-object.fixtures';
+import { PendingSession, SessionResponder } from '../../test/session-responder';
 import { vectorRoster } from '../../test/session-roster.fixture';
 import { vectorProvider } from '../../test/vector-provider';
 import { InitiatorSession, ResponderSession, SessionFrameError } from './channel';
 import { openFrame, parseFrame } from './frame';
-import { FINISH_BODY, decodeHandshakeBody, i2rInfo, SessionRejection } from './handshake';
+import {
+  FINISH_BODY,
+  decodeHandshakeBody,
+  HANDSHAKE_AUDIENCE,
+  HandshakeVerifier,
+  i2rInfo,
+  SessionRejection,
+} from './handshake';
 import { SessionInitiator } from './initiator';
 import type { SessionRosterSnapshot } from './roster-port';
 import {
@@ -88,6 +97,8 @@ const cases = vector.cases as unknown as Case[];
 const requestCases = cases.filter((c) => c.side === 'requests');
 const responseCases = cases.filter((c) => c.side === 'responses');
 const acceptCases = cases.filter((c) => c.side === 'accept');
+const helloCases = cases.filter((c) => c.side === 'hello');
+const finishCases = cases.filter((c) => c.side === 'finish');
 
 const ranCases = new Set<string>();
 const usedObjects = new Set<string>();
@@ -250,11 +261,15 @@ async function rejection<T>(promise: Promise<T>): Promise<T | string> {
 const vectorClock = () => new ManualClock(BigInt(vector.now));
 
 let roster: SessionRosterSnapshot;
-/** The initiator's identity key is not in the vectors, so the finish is signed with a throwaway. */
+/** No identity key is in the vectors, so the finish and the accepts are signed with throwaways. */
 let throwawayInitiatorKey: CompositeKey;
+let throwawayResponderKey: CompositeKey;
 beforeAll(async () => {
-  ({ snapshot: roster } = await vectorRoster());
+  const rosters = await vectorRoster();
+  roster = rosters.snapshot;
+  for (const name of rosters.names) usedObjects.add(name);
   throwawayInitiatorKey = await compositeKey();
+  throwawayResponderKey = await compositeKey();
 });
 
 /**
@@ -355,19 +370,84 @@ describe('session vectors, accept side', () => {
   });
 });
 
+describe('session vectors, hello side', () => {
+  it.each(helloCases.map((c) => [c.name, c] as const))('%s', async (name, vectorCase) => {
+    // A replay store of the case's own.
+    const responder = new SessionResponder({
+      crypto: vectorProvider,
+      identity: { id: vector.responder, key: throwawayResponderKey.handle },
+      roster,
+      clock: vectorClock(),
+      replayStore: new MemoryReplayStore(),
+    });
+    for (const step of vectorCase.steps) {
+      const result = await rejection(responder.accept(object(step.object)));
+      usedObjects.add(step.object);
+      if (step.expect === 'accepted') {
+        if (typeof result === 'string') throw new Error(`${name}: refused as ${result}`);
+        expect(result.initiator).toBe(vector.initiator);
+        expect(toHex(result.sessionId)).toBe(handshake.session_id);
+      } else {
+        expect(result).toBe(step.expect);
+      }
+    }
+    ranCases.add(name);
+  });
+});
+
+/**
+ * The responder's pending session of the handshake's hello and accept, holding Kr from kr_seed.
+ * Its own accept's r2i context is not in the vectors, so it answers in a throwaway one.
+ */
+async function vectorPending(): Promise<PendingSession> {
+  usedObjects.add(handshake.hello);
+  usedObjects.add(handshake.accept);
+  return new PendingSession({
+    crypto: vectorProvider,
+    verifier: new HandshakeVerifier(vectorProvider, roster, vectorClock(), HANDSHAKE_AUDIENCE),
+    accept: object(handshake.accept),
+    sessionId: SESSION,
+    initiator: vector.initiator,
+    kr: await vectorProvider.decapsulationKeyFromSeed(bytes(vector.kr_seed)),
+    sender: await throwawaySender(fromHex(handshake.r2i_info)),
+    helloHash: fromHex(handshake.hello_hash),
+    acceptHash: fromHex(handshake.accept_hash),
+  });
+}
+
+describe('session vectors, finish side', () => {
+  it.each(finishCases.map((c) => [c.name, c] as const))('%s', async (name, vectorCase) => {
+    const pending = await vectorPending();
+    for (const step of vectorCase.steps) {
+      const result = await rejection(pending.finish(object(step.object)));
+      usedObjects.add(step.object);
+      if (step.expect === 'opened') {
+        if (typeof result === 'string') throw new Error(`${name}: refused as ${result}`);
+        expect(result.end).toBeNull();
+        // Open: the initiator's first request, frame 1, opens next.
+        expect(await outcome(result.open(object('request-1')))).toMatchObject({
+          kind: 'request',
+        });
+      } else {
+        expect(result).toBe(step.expect);
+      }
+    }
+    ranCases.add(name);
+  });
+});
+
 describe('session vectors, coverage', () => {
-  it('ran every accept, requests and responses case, and used every object they name', () => {
+  it('ran every case of the file, and used every object it holds', () => {
+    expect(helloCases).toHaveLength(13);
     expect(acceptCases).toHaveLength(17);
+    expect(finishCases).toHaveLength(14);
     expect(requestCases).toHaveLength(15);
     expect(responseCases).toHaveLength(5);
-    const ran = [...acceptCases, ...requestCases, ...responseCases];
-    expect(ranCases).toEqual(new Set(ran.map((c) => c.name)));
-    const named = new Set(
-      ran.flatMap((c) => [...(c.hello ? [c.hello] : []), ...c.steps.map((step) => step.object)]),
-    );
-    expect(usedObjects).toEqual(
-      new Set([...named, handshake.hello, handshake.finish, handshake.accept]),
-    );
+    expect(cases).toHaveLength(64);
+    expect(ranCases).toEqual(new Set(cases.map((c) => c.name)));
+    expect(ranCases.size).toBe(64);
+    expect(usedObjects).toEqual(new Set(Object.keys(objects)));
+    expect(usedObjects.size).toBe(61);
   });
 
   it('reached every outcome of an open session', () => {

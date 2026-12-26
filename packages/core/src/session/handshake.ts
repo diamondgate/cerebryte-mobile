@@ -118,18 +118,18 @@ export function decodeHandshakeBody<Required extends Record<string, 'string' | '
 }
 
 /** The hello's body, as JSON with Ki in base64. Throws RangeError unless `responder` is a token. */
-export function encodeHelloBody(responder: string, publicKey: Uint8Array): Uint8Array {
+export function encodeHelloBody(responder: string, publicKey: Uint8Array): Uint8Array<ArrayBuffer> {
   if (!isTokenString(responder)) throw new RangeError('hello body: the responder is not a token');
   return jsonBytes({ responder, public_key: toBase64(publicKey) });
 }
 
 /** The finish's body, as JSON with the hash in base64. */
-export function encodeFinishBody(transcriptHash: Uint8Array): Uint8Array {
+export function encodeFinishBody(transcriptHash: Uint8Array): Uint8Array<ArrayBuffer> {
   return jsonBytes({ transcript_hash: toBase64(transcriptHash) });
 }
 
 /** Every value is a token or base64, so the JSON text is ASCII, one byte a character. */
-function jsonBytes(members: Record<string, string>): Uint8Array {
+function jsonBytes(members: Record<string, string>): Uint8Array<ArrayBuffer> {
   return Uint8Array.from(JSON.stringify(members), (c) => c.charCodeAt(0));
 }
 
