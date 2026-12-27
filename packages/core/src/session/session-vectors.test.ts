@@ -15,7 +15,7 @@ import { PendingSession, SessionResponder } from '../../test/session-responder';
 import { vectorRoster } from '../../test/session-roster.fixture';
 import { vectorProvider } from '../../test/vector-provider';
 import { InitiatorSession, ResponderSession, SessionFrameError } from './channel';
-import { FrameRejection, openFrame, parseFrame } from './frame';
+import { encodeFrame, encodeFrameHeader, FrameRejection, openFrame, parseFrame } from './frame';
 import {
   ACCEPT_BODY,
   FINISH_BODY,
@@ -479,23 +479,21 @@ const directions = new Map<boolean, Promise<Direction>>();
 const sealedFrames = new Map<string, Promise<Sealed>>();
 
 /**
- * The frame `name` opened in the direction the initiator sends or not, as given or else with each
- * other type in its header: its plaintext's digest and, when exactly one other type opens it, that
- * type. A frame that opens neither way, or under two other types, gives neither.
+ * What a frame of type byte `own` gives, `open` opening it with a type byte in its header: as
+ * given, or else with each other type, its plaintext's digest and, when exactly one other type
+ * opens it, that type. A frame that opens neither way, or under two other types, gives neither.
  */
-async function sealedIn(byInitiator: boolean, name: string): Promise<Sealed> {
-  const pending = directions.get(byInitiator) ?? (byInitiator ? i2rDirection() : r2iDirection());
-  directions.set(byInitiator, pending);
-  const direction = await pending;
-  const frame = rawFrame(object(name));
-  if (!frame) return { plaintext_sha256: undefined, opens_as: undefined };
+async function sealedBy(
+  own: number,
+  open: (type: number) => Promise<Uint8Array | null>,
+): Promise<Sealed> {
   let opens_as: string | undefined;
-  let plaintext = await openedAs(direction, frame, frame.type);
+  let plaintext = await open(own);
   if (!plaintext) {
     const retyped: [string, Uint8Array][] = [];
     for (const [type, byte] of FRAME_TYPE_BYTES) {
-      if (byte === frame.type) continue;
-      const opened = await openedAs(direction, frame, byte);
+      if (byte === own) continue;
+      const opened = await open(byte);
       if (opened) retyped.push([type, opened]);
     }
     const [only] = retyped;
@@ -507,11 +505,25 @@ async function sealedIn(byInitiator: boolean, name: string): Promise<Sealed> {
   };
 }
 
+/** What the frame `name` gives in the direction the initiator sends, or the responder. */
+async function sealedIn(byInitiator: boolean, name: string): Promise<Sealed> {
+  const pending = directions.get(byInitiator) ?? (byInitiator ? i2rDirection() : r2iDirection());
+  directions.set(byInitiator, pending);
+  const direction = await pending;
+  const frame = rawFrame(object(name));
+  if (!frame) return { plaintext_sha256: undefined, opens_as: undefined };
+  return sealedBy(frame.type, (type) => openedAs(direction, frame, type));
+}
+
 /**
  * Checks each step's frame members as the engine's second decoder does, refusing any the reader
  * refuses: a step of a requests or responses case must hold the plaintext digest and opens_as its
  * frame gives in that side's context, none when it gives none, and a pinned ciphertext digest must
  * be the frame's. What fails, as "case object: member".
+ *
+ * Only the cases, their steps and the object names those steps give come from `vectorCases`. The
+ * frames' bytes come from the file's objects, and each direction's contexts from the file's
+ * handshake and its own requests and responses cases, so a copy that changes those is not read.
  */
 async function frameMismatches(vectorCases: readonly Case[]): Promise<string[]> {
   const found: string[] = [];
@@ -637,6 +649,30 @@ describe('session vectors, what each frame seals', () => {
       ['request-truncated request-not-whole-buckets: plaintext_sha256'],
     ],
     [
+      "request-method-lowercase given request-path-with-space's frame",
+      'request-method-lowercase',
+      (step: Step) => {
+        step.object = 'request-path-with-space';
+      },
+      ['request-method-lowercase request-path-with-space: plaintext_sha256'],
+    ],
+    [
+      "request-path-with-space given request-method-lowercase's frame",
+      'request-path-with-space',
+      (step: Step) => {
+        step.object = 'request-method-lowercase';
+      },
+      ['request-path-with-space request-method-lowercase: plaintext_sha256'],
+    ],
+    [
+      "request-not-whole-buckets given request-truncated's frame",
+      'request-not-whole-buckets',
+      (step: Step) => {
+        step.object = 'request-truncated';
+      },
+      ['request-not-whole-buckets request-truncated: plaintext_sha256'],
+    ],
+    [
       "close-forged given request-retyped-as-close's frame",
       'close-forged',
       (step: Step) => {
@@ -661,6 +697,67 @@ describe('session vectors, what each frame seals', () => {
     ],
   ] as const)('fails a step with %s', async (_, name, change, mismatches) => {
     expect(await frameMismatches(changed(name, change))).toEqual(mismatches);
+  });
+
+  it('reads no frame with bytes after its ciphertext', () => {
+    const frame = object('request-1');
+    expect(rawFrame(frame)).not.toBeNull();
+    expect(rawFrame(concatBytes(frame, Uint8Array.of(0)))).toBeNull();
+  });
+
+  /**
+   * A frame of `sessionId` and `counter`, sealed first in a throwaway context, and that context's
+   * direction, in which `counters` have a context and no frame comes before.
+   */
+  async function throwawayFrame(sessionId: Uint8Array, counter: number, counters: number[]) {
+    const { privateKey, publicKey } = await vectorProvider.generateDecapsulationKey();
+    const info = ascii('throwaway');
+    const { encapsulation, context } = await vectorProvider.setupSender(publicKey, info);
+    const header = { type: 'request', sessionId, counter } as const;
+    const ciphertext = await context.seal(encodeFrameHeader(header), new Uint8Array(1024));
+    await context.release();
+    const frame = rawFrame(encodeFrame({ header, encapsulation: null, ciphertext }));
+    if (!frame) throw new Error('the throwaway frame does not read');
+    const direction: Direction = {
+      setUp: () => vectorProvider.setupRecipient(privateKey, encapsulation, info),
+      frames: [],
+      counters: new Set(counters),
+    };
+    return { direction, frame };
+  }
+
+  it('opens no frame of another session, or at a counter with no context, though it would open', async () => {
+    const opens = await throwawayFrame(SESSION, 0, [0]);
+    expect(await openedAs(opens.direction, opens.frame, 2)).toHaveLength(1024);
+    const otherSession = await throwawayFrame(new Uint8Array(16), 0, [0]);
+    expect(await openedAs(otherSession.direction, otherSession.frame, 2)).toBeNull();
+    const noContext = await throwawayFrame(SESSION, 5, [0]);
+    expect(await openedAs(noContext.direction, noContext.frame, 2)).toBeNull();
+  });
+
+  it('gives opens_as only when exactly one other type opens the frame', async () => {
+    const plaintext = Uint8Array.of(7);
+    const digest = toHex(await vectorProvider.sha256(plaintext));
+    const opening =
+      (...types: number[]) =>
+      async (type: number) =>
+        types.includes(type) ? plaintext : null;
+    expect(await sealedBy(4, opening(4, 2))).toEqual({
+      plaintext_sha256: digest,
+      opens_as: undefined,
+    });
+    expect(await sealedBy(4, opening(2))).toEqual({
+      plaintext_sha256: digest,
+      opens_as: 'request',
+    });
+    expect(await sealedBy(4, opening(2, 3))).toEqual({
+      plaintext_sha256: undefined,
+      opens_as: undefined,
+    });
+    expect(await sealedBy(4, opening())).toEqual({
+      plaintext_sha256: undefined,
+      opens_as: undefined,
+    });
   });
 
   it("refuses frame members as the engine's reader does", () => {
