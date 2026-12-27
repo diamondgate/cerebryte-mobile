@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Checks libcerebryte_crypto.so as the app's APK ships it for one ABI: every LOAD segment aligned
-# to a multiple of 16 KB, as devices with 16 KB pages need, and no dynamic symbol exported but the
-# shim's JNI functions, so BoringSSL's stay hidden. Reads the ELF with the newest NDK's LLVM tools.
+# to a multiple of 16 KB, as devices with 16 KB pages need, and exactly the shim's JNI functions
+# exported, one for each external function BoringSsl.kt declares and nothing else, so BoringSSL's
+# symbols stay hidden. Reads the ELF with the newest NDK's LLVM tools.
 # Usage: android-native-lib.sh <apk> <abi>
 set -euo pipefail
 
@@ -27,11 +28,12 @@ while read -r align; do
   fi
 done <<< "$aligns"
 
-exports=$("$tools/llvm-nm" -D --defined-only --format=just-symbols "$lib")
-others=$(grep -v '^Java_expo_modules_cerebrytecrypto_crypto_BoringSsl_' <<< "$exports" || true)
-if [ -z "$exports" ] || [ -n "$others" ]; then
-  echo "::error::libcerebryte_crypto.so ($abi) exports more than the shim's JNI functions:" >&2
-  echo "$others" >&2
+exports=$("$tools/llvm-nm" -D --defined-only --format=just-symbols "$lib" | sort)
+shim="$(dirname "$0")/../../packages/crypto-native/android/src/main/java/expo/modules/cerebrytecrypto/crypto/BoringSsl.kt"
+declared=$(sed -n 's/^ *external fun \([A-Za-z0-9_]*\)(.*/Java_expo_modules_cerebrytecrypto_crypto_BoringSsl_\1/p' "$shim" | sort)
+if [ -z "$declared" ] || [ "$exports" != "$declared" ]; then
+  echo "::error::libcerebryte_crypto.so ($abi) does not export exactly the shim's JNI functions:" >&2
+  diff <(echo "$declared") <(echo "$exports") >&2 || true
   exit 1
 fi
-echo "libcerebryte_crypto.so ($abi): $(wc -l <<< "$exports" | tr -d ' ') JNI functions exported, every LOAD segment aligned to 16 KB"
+echo "libcerebryte_crypto.so ($abi): $(wc -l <<< "$exports" | tr -d ' ') JNI functions exported, one for each in BoringSsl.kt, every LOAD segment aligned to 16 KB"
