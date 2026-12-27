@@ -4,7 +4,13 @@ import { createNativeCryptoProvider } from './provider';
 import type { CryptoNativeModule } from './provider';
 
 export { UnsupportedError } from './provider';
-export type { DecapsulationKeyHandle, NativeCryptoProvider } from './provider';
+export type {
+  DecapsulationKeyHandle,
+  KeyProtection,
+  NativeCryptoProvider,
+  SigningKeyHandle,
+  SigningKeyProtection,
+} from './provider';
 
 // Throws on import where the module is not linked, as in Expo Go: the app needs a development or
 // release build.

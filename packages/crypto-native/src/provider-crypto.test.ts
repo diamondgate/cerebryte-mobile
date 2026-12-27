@@ -1,7 +1,7 @@
 // The adapter over a native module with the checks, X-Wing, HPKE and AES-GCM, as on iOS.
 import { concatBytes } from '@cerebryte-mobile/core';
 import { describe, expect, it, vi } from 'vitest';
-import { createNativeCryptoProvider, UnsupportedError } from './provider';
+import { createNativeCryptoProvider } from './provider';
 import type { CryptoNativeModule } from './provider';
 
 const filled = (length: number, value: number) => new Uint8Array(length).fill(value);
@@ -643,16 +643,4 @@ describe('aesGcmOpen', () => {
     ).rejects.toThrow(RangeError);
     expect(native.aesGcmOpen).not.toHaveBeenCalled();
   });
-});
-
-describe('signing', () => {
-  it.each(['generateSigningKey', 'signingPublicKey', 'sign'] as const)(
-    '%s rejects as unsupported',
-    async (method) => {
-      const { provider } = fakeNative();
-      await expect(loosely(provider[method], Uint8Array.of(1))).rejects.toBeInstanceOf(
-        UnsupportedError,
-      );
-    },
-  );
 });
