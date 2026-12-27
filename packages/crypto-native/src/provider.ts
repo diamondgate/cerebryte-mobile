@@ -187,8 +187,12 @@ class Chain<Native extends NativeHandle> {
  * it keeps its chain, so a handle made any other way, or by another provider, has none.
  */
 class DecapsulationKeyHandle {
-  /** Only for the type checker, which then takes no other object for a handle. */
-  declare private readonly nominal: never;
+  /**
+   * Only for the type checker, which then takes no other object for a handle. A method, so the
+   * handle has no field: Metro's Babel refuses a declare field, and a plain one would be an own
+   * property, at least where class fields are defined.
+   */
+  private nominal(): void {}
 }
 
 /** Only as a type: nothing outside the provider can make one. */
