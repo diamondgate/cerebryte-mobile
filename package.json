@@ -17,6 +17,7 @@
     "format:check": "prettier --check .",
     "test": "vitest run",
     "check:engine-spec": "node scripts/check-engine-spec.mjs",
+    "check:boringssl": "node scripts/check-boringssl-pin.mjs",
     "vectors:native": "node scripts/native-vectors.mjs"
   },
   "devDependencies": {
