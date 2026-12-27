@@ -154,6 +154,43 @@ describe('generateSigningKey', () => {
   });
 });
 
+describe('a generated key the adapter refuses', () => {
+  it('has its stored item removed, as a best effort, once its id is known', async () => {
+    const nativeKey = fakeSigningKey();
+    nativeKey.protection.mockResolvedValue({ mldsa: 'tee', ecdsa: 'hardware' });
+    const { native, provider } = fakeNative({ generateSigningKey: async () => nativeKey as never });
+    await expect(provider.generateSigningKey()).rejects.toThrow(TypeError);
+    expect(native.deleteSigningKey.mock.calls).toEqual([[ID]]);
+    expect(nativeKey.releaseAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps its own rejection when removing the item fails', async () => {
+    const nativeKey = fakeSigningKey();
+    nativeKey.publicKey.mockResolvedValue(filled(2016, 0x50));
+    const { native, provider } = fakeNative({ generateSigningKey: async () => nativeKey as never });
+    native.deleteSigningKey.mockRejectedValueOnce(new Error('the Keychain failed'));
+    await expect(provider.generateSigningKey()).rejects.toThrow(
+      'publicKey: the native module did not return 2017 bytes',
+    );
+    expect(native.deleteSigningKey).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves its item where its id itself is refused, as nothing says which it is', async () => {
+    const nativeKey = fakeSigningKey();
+    nativeKey.keyId.mockResolvedValue('not an id');
+    const { native, provider } = fakeNative({ generateSigningKey: async () => nativeKey as never });
+    await expect(provider.generateSigningKey()).rejects.toThrow(TypeError);
+    expect(native.deleteSigningKey).not.toHaveBeenCalled();
+  });
+
+  it('is not a loaded key: a refused load leaves the stored key alone', async () => {
+    const nativeKey = fakeSigningKey(OTHER_ID);
+    const { native, provider } = fakeNative({ loadSigningKey: async () => nativeKey as never });
+    await expect(provider.loadSigningKey(ID)).rejects.toThrow(TypeError);
+    expect(native.deleteSigningKey).not.toHaveBeenCalled();
+  });
+});
+
 describe('sign', () => {
   it('signs copies of the message and context, and gives the native signature', async () => {
     const { key, nativeKey, provider } = await withKey();
@@ -399,6 +436,72 @@ describe('deleteSigningKey', () => {
     }
     expect(keys[2]!.releaseAsync).not.toHaveBeenCalled();
     expect(await provider.sign(other, Uint8Array.of(1), new Uint8Array(0))).toEqual(SIGNATURE);
+  });
+
+  it('refuses, and releases, a key whose load began before the delete', async () => {
+    const { keys, native, provider } = fakeNative();
+    const loading = provider.loadSigningKey(ID);
+    await provider.deleteSigningKey(ID);
+    await expect(loading).rejects.toThrow('loadSigningKey: the key was deleted while it loaded');
+    expect(native.loadSigningKey).toHaveBeenCalledTimes(1);
+    expect(keys[0]!.releaseAsync).toHaveBeenCalledTimes(1);
+    expect(keys[0]!.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a key whose native load finished only after the delete', async () => {
+    const pending = held<unknown>();
+    const nativeKey = fakeSigningKey(ID);
+    const { provider } = fakeNative({ loadSigningKey: () => pending.promise as never });
+    const loading = provider.loadSigningKey(ID);
+    await settle();
+    await provider.deleteSigningKey(ID);
+    pending.resolve(nativeKey);
+    await expect(loading).rejects.toThrow('loadSigningKey: the key was deleted while it loaded');
+    expect(nativeKey.releaseAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('holds a load begun during it until it is done', async () => {
+    const deleting = held<void>();
+    const { native, provider } = fakeNative({ deleteSigningKey: () => deleting.promise });
+    const deletion = provider.deleteSigningKey(ID);
+    const loading = provider.loadSigningKey(ID);
+    await settle();
+    expect(native.loadSigningKey).not.toHaveBeenCalled();
+    deleting.resolve();
+    await deletion;
+    // The fake still has the key; the native module would answer that none is stored.
+    await expect(loading).resolves.toBeDefined();
+    expect(native.loadSigningKey).toHaveBeenCalledTimes(1);
+  });
+
+  it('holds a load until a delete that rejects is done, then lets it run', async () => {
+    const deleting = held<void>();
+    let fail: (error: Error) => void = () => undefined;
+    const { native, provider } = fakeNative({
+      deleteSigningKey: () =>
+        new Promise<void>((_resolve, reject) => {
+          fail = reject;
+          deleting.resolve();
+        }),
+    });
+    const deletion = provider.deleteSigningKey(ID);
+    const loading = provider.loadSigningKey(ID);
+    await deleting.promise;
+    expect(native.loadSigningKey).not.toHaveBeenCalled();
+    fail(new Error('the Keychain failed'));
+    await expect(deletion).rejects.toThrow('the Keychain failed');
+    await expect(loading).resolves.toBeDefined();
+  });
+
+  it('lets a load of another id run alongside it', async () => {
+    const deleting = held<void>();
+    const { native, provider } = fakeNative({ deleteSigningKey: () => deleting.promise });
+    const deletion = provider.deleteSigningKey(ID);
+    const key = await provider.loadSigningKey(OTHER_ID);
+    expect(await provider.signingKeyId(key)).toBe(OTHER_ID);
+    expect(native.loadSigningKey).toHaveBeenCalledTimes(1);
+    deleting.resolve();
+    await deletion;
   });
 
   it('waits for a signature made before it', async () => {

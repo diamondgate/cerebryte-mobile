@@ -244,6 +244,18 @@ interface SigningKeyEntry {
   readonly id: string;
   readonly publicKey: Uint8Array;
   readonly protection: SigningKeyProtection;
+  /** The handle's entry among the live keys of its id. */
+  readonly ref: WeakRef<SigningKeyHandle>;
+}
+
+/** How mintSigningKey checks and cleans up after a native key. */
+interface MintOptions {
+  /** For a load: the id asked for, which the key must have. */
+  readonly expectedId?: string;
+  /** For a load: whether a delete of the key began after the load did. */
+  readonly deletedSince?: () => boolean;
+  /** For a generate: removes the stored key under the id of a key the adapter refused. */
+  readonly discard?: (id: string) => Promise<void>;
 }
 
 class SenderContext implements HpkeSenderContext {
@@ -310,13 +322,15 @@ export interface NativeCryptoProvider extends CryptoProvider<
 
   /**
    * Removes the key stored under `id`. First releases every handle to it this provider minted, so
-   * none signs again. Resolves where none is stored.
+   * none signs again, and a load of it under way when the delete begins rejects. A load begun
+   * during the delete waits for it. Resolves where none is stored.
    */
   deleteSigningKey(id: string): Promise<void>;
 
   /**
    * Drops the key behind `key` from memory, erasing what the platform allows; the stored key
-   * stays. Every later call on the handle rejects. Idempotent.
+   * stays. Every later call on the handle rejects. Idempotent. Release every handle once done
+   * with it: otherwise its key stays in memory until the garbage collector takes the handle.
    */
   releaseSigningKey(key: SigningKeyHandle): Promise<void>;
 
@@ -352,52 +366,81 @@ export function createNativeCryptoProvider(native: CryptoNativeModule): NativeCr
     return chain;
   };
 
-  // Filled only where this provider mints a signing key handle, and, until each is released, by
-  // id, so deleting a key can release its handles.
+  // Filled only where this provider mints a signing key handle.
   const signingKeys = new WeakMap<SigningKeyHandle, SigningKeyEntry>();
-  const liveSigningKeys = new Map<string, Set<SigningKeyEntry>>();
+  // By id, each handle minted and not yet released, so a delete can release them. The references
+  // are weak, so a handle the app drops is not kept here: the garbage collector takes it with its
+  // native key. Release each handle all the same, so its key leaves memory when the app is done
+  // with it, not whenever the collector runs.
+  const liveSigningKeys = new Map<string, Set<WeakRef<SigningKeyHandle>>>();
+  // By id, how many deletes have begun, and the one still running, if any. A load waits for a
+  // running delete, and refuses its key if another delete begins while it loads.
+  const deletesBegun = new Map<string, number>();
+  const deletesRunning = new Map<string, Promise<void>>();
+
   const entryOf = (key: SigningKeyHandle): SigningKeyEntry => {
     const entry = signingKeys.get(key);
     if (!entry) throw new TypeError('not a signing key of this provider');
     return entry;
   };
+  /** The entries of the live handles to `id`, forgetting any the collector has taken. */
+  const liveEntries = (id: string): SigningKeyEntry[] => {
+    const live = liveSigningKeys.get(id);
+    const entries: SigningKeyEntry[] = [];
+    for (const ref of live ?? []) {
+      const handle = ref.deref();
+      const entry = handle && signingKeys.get(handle);
+      if (entry) entries.push(entry);
+      else live?.delete(ref);
+    }
+    if (live?.size === 0) liveSigningKeys.delete(id);
+    return entries;
+  };
   const releaseEntry = (entry: SigningKeyEntry): Promise<void> => {
     const live = liveSigningKeys.get(entry.id);
-    live?.delete(entry);
+    live?.delete(entry.ref);
     if (live?.size === 0) liveSigningKeys.delete(entry.id);
     return entry.chain.release();
   };
 
   /**
    * A handle to the native key `answer`, once its id, public key and protection check out, and,
-   * for a load, the id is the one asked for. Otherwise releases the native key and rejects.
+   * for a load, the id is the one asked for and no delete of it began during the load. Otherwise
+   * releases the native key and rejects, first discarding a generated key's stored item. Only a
+   * key whose id itself is refused leaves its item, as nothing then says which item it is.
    */
   const mintSigningKey = async (
     answer: unknown,
     method: string,
-    expectedId?: string,
+    { expectedId, deletedSince, discard }: MintOptions = {},
   ): Promise<SigningKeyHandle> => {
     const chain = new Chain(
       checkedHandle<NativeSigningKey>(answer, ['keyId', 'publicKey', 'protection', 'sign'], method),
       'The signing key',
     );
+    let id: string | undefined;
     try {
-      const entry = await chain.run(async (key) => ({
-        chain,
-        id: checkedNativeId(await key.keyId(), method),
-        publicKey: checkedBytes(await key.publicKey(), SIGNING_PUBLIC_KEY_LENGTH, 'publicKey'),
-        protection: checkedProtection(await key.protection(), method),
-      }));
-      if (expectedId !== undefined && entry.id !== expectedId) {
+      const fields = await chain.run(async (key) => {
+        id = checkedNativeId(await key.keyId(), method);
+        return {
+          id,
+          publicKey: checkedBytes(await key.publicKey(), SIGNING_PUBLIC_KEY_LENGTH, 'publicKey'),
+          protection: checkedProtection(await key.protection(), method),
+        };
+      });
+      if (expectedId !== undefined && fields.id !== expectedId) {
         throw new TypeError(`${method}: the native module returned another key`);
       }
+      if (deletedSince?.()) throw new Error(`${method}: the key was deleted while it loaded`);
       const handle = new SigningKeyHandle();
-      signingKeys.set(handle, entry);
-      const live = liveSigningKeys.get(entry.id) ?? new Set();
-      liveSigningKeys.set(entry.id, live.add(entry));
+      const ref = new WeakRef(handle);
+      signingKeys.set(handle, { ...fields, chain, ref });
+      liveEntries(fields.id);
+      liveSigningKeys.set(fields.id, (liveSigningKeys.get(fields.id) ?? new Set()).add(ref));
       return handle;
     } catch (error) {
       await chain.release().catch(() => undefined);
+      if (id !== undefined && discard) await discard(id).catch(() => undefined);
       throw error;
     }
   };
@@ -418,7 +461,11 @@ export function createNativeCryptoProvider(native: CryptoNativeModule): NativeCr
   return {
     // The core reads any of these rejections as it does any provider rejection.
     generateSigningKey: generateSigningKey
-      ? async () => mintSigningKey(await generateSigningKey(), 'generateSigningKey')
+      ? async () =>
+          mintSigningKey(await generateSigningKey(), 'generateSigningKey', {
+            // Best effort: the key was stored before the adapter refused it.
+            ...(deleteSigningKey && { discard: deleteSigningKey }),
+          })
       : unsupported('generateSigningKey'),
 
     signingPublicKey: onSigningKey('signingPublicKey', async ({ publicKey }) => publicKey.slice()),
@@ -438,17 +485,32 @@ export function createNativeCryptoProvider(native: CryptoNativeModule): NativeCr
     loadSigningKey: loadSigningKey
       ? async (id) => {
           const checked = checkedId(id, 'loadSigningKey: id');
-          return mintSigningKey(await loadSigningKey(checked), 'loadSigningKey', checked);
+          // A delete already running may remove what this would load.
+          for (let running; (running = deletesRunning.get(checked));) await running;
+          const begun = deletesBegun.get(checked) ?? 0;
+          return mintSigningKey(await loadSigningKey(checked), 'loadSigningKey', {
+            expectedId: checked,
+            deletedSince: () => (deletesBegun.get(checked) ?? 0) !== begun,
+          });
         }
       : unsupported('loadSigningKey'),
 
     deleteSigningKey: deleteSigningKey
       ? async (id) => {
           const checked = checkedId(id, 'deleteSigningKey: id');
-          const live = [...(liveSigningKeys.get(checked) ?? [])];
-          // A handle whose native release rejects is released all the same.
-          await Promise.all(live.map((entry) => releaseEntry(entry).catch(() => undefined)));
-          await deleteSigningKey(checked);
+          deletesBegun.set(checked, (deletesBegun.get(checked) ?? 0) + 1);
+          const deletion = (async () => {
+            // A handle whose native release rejects is released all the same.
+            const releases = liveEntries(checked).map((entry) => releaseEntry(entry));
+            await Promise.all(releases.map((release) => release.catch(() => undefined)));
+            await deleteSigningKey(checked);
+          })();
+          const running = deletion.catch(() => undefined);
+          deletesRunning.set(checked, running);
+          void running.then(() => {
+            if (deletesRunning.get(checked) === running) deletesRunning.delete(checked);
+          });
+          await deletion;
         }
       : unsupported('deleteSigningKey'),
 
