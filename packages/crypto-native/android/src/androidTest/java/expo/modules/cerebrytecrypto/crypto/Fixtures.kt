@@ -43,9 +43,9 @@ fun hex(text: Any?): ByteArray {
   return ByteArray(digits.length / 2) { digits.substring(2 * it, 2 * it + 2).toInt(16).toByte() }
 }
 
-/** What [call] throws; fails the test, named [name], if it returns. */
-fun assertThrows(name: String, call: () -> Any?): Throwable =
-  Assert.assertThrows(name, Throwable::class.java) { call() }
+/** The refusal [call] throws; fails the test, named [name], if it returns or throws otherwise. */
+fun assertThrows(name: String, call: () -> Any?): CryptoFailure =
+  Assert.assertThrows(name, CryptoFailure::class.java) { call() }
 
 /** The X-Wing key of [seed], released once [body] is done with it. */
 fun <Result> withSeed(seed: ByteArray, body: (XWingKey) -> Result): Result {
