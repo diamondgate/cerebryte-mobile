@@ -202,7 +202,7 @@ jobs:
           ./gradlew assembleDebug :cerebryte-mobile-crypto-native:assembleDebugAndroidTest
           --no-daemon -PreactNativeArchitectures=x86_64
 
-      - name: Check the native library's exports and page alignment
+      - name: Check the x86_64 native library's exports and page alignment
         if: steps.scope.outputs.native == 'true'
         run: >
           .github/scripts/android-native-lib.sh
@@ -263,4 +263,19 @@ jobs:
           skipped=$(grep -c '<skipped' <<< "$results" || true)
           grep -q 'testsuite name="expo.modules.cerebrytecrypto.crypto.TranscriptTest" tests="1" failures="0" errors="0" skipped="0"' <<< "$results"
           echo "::notice title=Android instrumentation tests::$tests ran, $skipped skipped"
-          test "$tests" -ge 40
+          test "$tests" -ge 47
+
+      # Devices are arm64, and need the 16 KB alignment most, so the library built for arm64-v8a is
+      # checked as well, with no emulator. Built last, as it replaces the x86_64 APK.
+      - name: Build the debug app for arm64-v8a
+        if: steps.scope.outputs.native == 'true'
+        working-directory: apps/mobile/android
+        run: >
+          "$GITHUB_WORKSPACE/.github/scripts/network-retry.sh"
+          ./gradlew assembleDebug --no-daemon -PreactNativeArchitectures=arm64-v8a
+
+      - name: Check the arm64-v8a native library's exports and page alignment
+        if: steps.scope.outputs.native == 'true'
+        run: >
+          .github/scripts/android-native-lib.sh
+          apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk arm64-v8a
