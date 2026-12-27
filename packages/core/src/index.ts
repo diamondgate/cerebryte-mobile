@@ -136,4 +136,8 @@ export type {
 } from './session/http-carrier';
 export type { SessionIdentity } from './session/initiator';
 export type { SessionRequest, SessionResponse } from './session/message';
-export type { SessionRoster, SessionRosterSnapshot } from './session/roster-port';
+export type {
+  ResponderPermission,
+  SessionRoster,
+  SessionRosterSnapshot,
+} from './session/roster-port';

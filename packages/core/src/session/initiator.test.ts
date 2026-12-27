@@ -19,8 +19,22 @@ import {
   throwawayRoster,
 } from '../../test/session-roster.fixture';
 import { type VectorProvider, vectorProvider } from '../../test/vector-provider';
-import { parseFrame } from './frame';
-import { decodeHandshakeBody, encodeHelloBody, HELLO_BODY, SessionRejection } from './handshake';
+import { parseFrame, sealFrame } from './frame';
+import {
+  ACCEPT_BODY,
+  decodeHandshakeBody,
+  encodeFinishBody,
+  encodeHelloBody,
+  HELLO_BODY,
+  i2rInfo,
+  type ResponderService,
+  responderServices,
+  serviceNotHeld,
+  servicePermission,
+  SessionRejection,
+  sessionRejectionReasons,
+  transcriptHash,
+} from './handshake';
 import { SessionInitiator } from './initiator';
 import type { SessionRequest, SessionResponse } from './message';
 
@@ -168,13 +182,21 @@ describe('SessionInitiator.create', () => {
   });
 });
 
-/** The coordinator of the throwaway roster, as a responder with a store of its own. */
-function responderFor(id = 'coordinator-1', document = fleet.document) {
+/**
+ * The coordinator of the throwaway roster, or `id` for `service`, as a responder with a store of
+ * its own.
+ */
+function responderFor(
+  id = 'coordinator-1',
+  document = fleet.document,
+  service: ResponderService = 'coordinator',
+) {
   const key = fleet.keys.get(id);
   if (!key) throw new Error(`no key for ${id}`);
   return new SessionResponder({
     crypto: vectorProvider,
     identity: { id, key: key.handle },
+    service,
     roster: snapshotOf(document),
     clock: new ManualClock(NOW),
     replayStore: new MemoryReplayStore(),
@@ -425,5 +447,157 @@ describe('the maximum age an accept states', () => {
       hello_hash: toBase64(new Uint8Array(32)),
     });
     expect(await reason(initiator.accept(accept.accept))).toBe('malformed_body');
+  });
+});
+
+/** An initiator of `service` to `responder`, as `phone`. */
+function initiatorTo(responder: string, service?: ResponderService, crypto?: VectorProvider) {
+  return SessionInitiator.create({ ...options(crypto), responder, ...(service && { service }) });
+}
+
+/**
+ * A finish frame answering `accept` for `initiator`'s hello, sealed as the initiator seals one,
+ * whose session-finish `phone` signs addressed to `audience`.
+ */
+async function finishFrameTo(
+  audience: string,
+  initiator: SessionInitiator<unknown, unknown>,
+  accept: Uint8Array,
+): Promise<Uint8Array> {
+  const key = fleet.keys.get('phone');
+  if (!key) throw new Error('no key');
+  const acceptObject = parseSignedObject(accept);
+  const acceptHash = await contentHash(vectorProvider, acceptObject);
+  const helloHash = await contentHash(vectorProvider, parseSignedObject(initiator.hello));
+  const kr = decodeHandshakeBody(acceptObject.body, ACCEPT_BODY).public_key;
+  const sender = await vectorProvider.setupSender(kr, i2rInfo(helloHash, acceptHash));
+  const finish = await signSignedObject(
+    vectorProvider,
+    {
+      objectType: 'session-finish',
+      fleetId: snapshotOf(fleet.document).fleetId,
+      issuedAt: NOW,
+      expiresAt: NOW + 120n,
+      epoch: 1n,
+      rosterVersion: 1n,
+      signer: { kind: 'roster-key', id: 'phone' },
+      presenceSigner: null,
+      audience,
+    },
+    encodeFinishBody(
+      await transcriptHash(vectorProvider, helloHash, acceptHash, sender.encapsulation),
+    ),
+    { identity: key.handle },
+  );
+  const frame = await sealFrame(
+    sender.context,
+    { type: 'finish', sessionId: initiator.sessionId, counter: 0 },
+    finish,
+    sender.encapsulation,
+  );
+  if (!frame) throw new Error('the finish did not seal');
+  return frame;
+}
+
+// As the engine's handshake tests of services (session.md, "Routed sessions").
+describe('the service a session is opened with', () => {
+  it('addresses a model session to its gateway, which opens it', async () => {
+    const initiator = await initiatorTo('gateway-1', 'model');
+    expect(initiator.service).toBe('model');
+    const hello = parseSignedObject(initiator.hello);
+    expect(hello.header.audience).toBe('gateway-1');
+    expect(decodeHandshakeBody(hello.body, HELLO_BODY).responder).toBe('gateway-1');
+    const pending = await responderFor('gateway-1', fleet.document, 'model').accept(
+      initiator.hello,
+    );
+    const { session, finish } = await initiator.accept(pending.accept);
+    const responder = await pending.finish(finish);
+    expect(await responder.open(await session.seal(REQUEST))).toEqual({
+      kind: 'request',
+      request: REQUEST,
+    });
+    expect(await session.open(await responder.seal(RESPONSE))).toEqual({
+      kind: 'response',
+      response: RESPONSE,
+    });
+  });
+
+  it('is the coordinator unless named', async () => {
+    const initiator = await SessionInitiator.create(options());
+    expect(initiator.service).toBe('coordinator');
+    expect(parseSignedObject(initiator.hello).header.audience).toBe('coordinator');
+    expect(servicePermission('coordinator')).toBe('node.route');
+    expect(servicePermission('model')).toBe('node.model.serve');
+    expect(serviceNotHeld('coordinator')).toBe('responder_not_routing');
+    expect(serviceNotHeld('model')).toBe('responder_not_serving');
+    expect(sessionRejectionReasons).toContain('responder_not_serving');
+  });
+
+  it("refuses an accept by a node without the service's permission", async () => {
+    // For the model service, a node holding neither permission, and one that routes.
+    for (const node of ['mac-1', 'coordinator-1']) {
+      const initiator = await initiatorTo(node, 'model');
+      const pending = await responderFor(node, fleet.document, 'model').accept(initiator.hello);
+      expect(await reason(initiator.accept(pending.accept)), node).toBe('responder_not_serving');
+    }
+    // For the coordinator, a gateway, which does not hold node.route.
+    const toGateway = await initiatorTo('gateway-1');
+    const pending = await responderFor('gateway-1').accept(toGateway.hello);
+    expect(await reason(toGateway.accept(pending.accept))).toBe('responder_not_routing');
+  });
+
+  it("is answered only at its own service's audience", async () => {
+    const toCoordinator = await initiatorTo('gateway-1');
+    expect(
+      await reason(responderFor('gateway-1', fleet.document, 'model').accept(toCoordinator.hello)),
+    ).toBe('wrong_audience');
+    const routedToCoordinator = await initiatorTo('coordinator-1', 'model');
+    expect(await reason(responderFor().accept(routedToCoordinator.hello))).toBe('wrong_audience');
+    const routedToWorker = await initiatorTo('mac-1', 'model');
+    expect(
+      await reason(responderFor('gateway-1', fleet.document, 'model').accept(routedToWorker.hello)),
+    ).toBe('wrong_audience');
+  });
+
+  it("refuses a finish addressed to another service's audience", async () => {
+    const cases: [ResponderService, string, string][] = [
+      ['model', 'gateway-1', 'coordinator'],
+      ['coordinator', 'coordinator-1', 'gateway-1'],
+    ];
+    for (const [service, responder, wrong] of cases) {
+      const initiator = await initiatorTo(responder, service);
+      const respond = () =>
+        responderFor(responder, fleet.document, service).accept(initiator.hello);
+      const refused = await respond();
+      const frame = await finishFrameTo(wrong, initiator, refused.accept);
+      expect(await reason(refused.finish(frame)), service).toBe('wrong_audience');
+      // The same frame addressed to the hello's own audience opens.
+      const right = service === 'model' ? responder : 'coordinator';
+      const opened = await respond();
+      const genuine = await finishFrameTo(right, initiator, opened.accept);
+      expect(await reason(opened.finish(genuine)), service).toBe('ok');
+    }
+  });
+
+  it('refuses a routed service to a responder named coordinator, making and signing nothing', async () => {
+    for (const service of responderServices.filter((name) => name !== 'coordinator')) {
+      const { crypto, counts } = counting();
+      let signatures = 0;
+      crypto.sign = async (...args) => {
+        signatures++;
+        return vectorProvider.sign(...args);
+      };
+      expect(await reason(initiatorTo('coordinator', service, crypto)), service).toBe(
+        'responder_not_serving',
+      );
+      expect(counts).toEqual({ generated: 0, released: 0 });
+      expect(signatures).toBe(0);
+    }
+    expect((await initiatorTo('coordinator')).service).toBe('coordinator');
+  });
+
+  it('refuses a service there is not', async () => {
+    const service = 'gateway' as ResponderService;
+    await expect(initiatorTo('gateway-1', service)).rejects.toThrow(RangeError);
   });
 });

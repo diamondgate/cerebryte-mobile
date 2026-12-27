@@ -430,7 +430,7 @@ export class SessionClient<SigningKey, DecapsulationKey> {
   #reasonToReopen(open: OpenSession, held: SessionRosterSnapshot): ClientSessionEnd | null {
     if (held.epoch !== open.epoch) return 'epoch_changed';
     if (held.entryKey(open.responder) !== open.entry) return 'roster_entry_changed';
-    if (!held.holdsNodeRoute(open.responder, this.#now())) return 'responder_not_routing';
+    if (!held.holds('node.route', open.responder, this.#now())) return 'responder_not_routing';
     return null;
   }
 
@@ -510,9 +510,9 @@ export class SessionClient<SigningKey, DecapsulationKey> {
     if (answer.kind === 'refused') throw refused(answer.problem);
     const responder = answer.value.id;
     let routing = held;
-    if (!routing.holdsNodeRoute(responder, this.#now())) {
+    if (!routing.holds('node.route', responder, this.#now())) {
       routing = await roster.refresh();
-      if (!routing.holdsNodeRoute(responder, this.#now())) {
+      if (!routing.holds('node.route', responder, this.#now())) {
         throw failure({ kind: 'responder_not_routing', responder: shownId(responder) });
       }
     }

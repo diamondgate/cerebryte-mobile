@@ -4,6 +4,12 @@
 // lives behind them.
 import type { SignerDirectory } from '../protocol/signed-object-verifier';
 
+/**
+ * A permission the initiator requires of a responder: node.route of the coordinator, or
+ * node.model.serve of a model gateway (session.md, "Routed sessions").
+ */
+export type ResponderPermission = 'node.route' | 'node.model.serve';
+
 /** One roster as the initiator holds it: what the accept is checked under. */
 export interface SessionRosterSnapshot {
   /**
@@ -19,10 +25,11 @@ export interface SessionRosterSnapshot {
   /** Raised only from vault-signed rosters; the roster's own epoch is a floor under it. */
   readonly highestEpochSeen: bigint;
   /**
-   * Whether `id` holds node.route at `nowSeconds`: an active, unexpired node with a live binding to
-   * a role that grants it with no condition.
+   * Whether `id` holds `permission` at `nowSeconds`: an active, unexpired node with a live binding
+   * to a role that grants it with no condition. A verified roster grants either permission only to
+   * nodes and only with no condition.
    */
-  holdsNodeRoute(id: string, nowSeconds: bigint): boolean;
+  holds(permission: ResponderPermission, id: string, nowSeconds: bigint): boolean;
   /**
    * An opaque key of `id`'s roster entry, equal for two snapshots exactly when the entries, relay
    * mark included, are equal; undefined when the roster lists no such identity.

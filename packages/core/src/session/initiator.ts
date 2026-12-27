@@ -2,8 +2,9 @@
 // hello", "The accept"), matching its SessionInitiator: it signs a hello with a fresh X-Wing key
 // Ki, then checks the responder's accept under its own roster and seals the finish. It takes one
 // accept, the first that passes; a refused accept leaves the handshake as it was, so a forged
-// accept cannot end it. Every key, hash, signature and HPKE context comes from the platform's
-// CryptoProvider.
+// accept cannot end it. The service it opens chooses the audience of the hello and the finish and
+// the permission it requires of the responder ("Routed sessions"). Every key, hash, signature and
+// HPKE context comes from the platform's CryptoProvider.
 import { copyBytes, equalBytes } from '../bytes';
 import type {
   CryptoProvider,
@@ -35,7 +36,12 @@ import {
   HANDSHAKE_LIFETIME,
   HandshakeVerifier,
   i2rInfo,
+  isResponderService,
   r2iInfo,
+  type ResponderService,
+  serviceAudience,
+  serviceNotHeld,
+  servicePermission,
   SessionRejection,
   sessionIdOf,
   transcriptHash,
@@ -54,6 +60,8 @@ export interface SessionInitiatorOptions<SigningKey, DecapsulationKey> {
   readonly identity: SessionIdentity<SigningKey>;
   /** The responder's roster id, which the hello names. */
   readonly responder: string;
+  /** The service the hello opens: coordinator unless given. */
+  readonly service?: ResponderService;
   /** The roster the hello is signed under and the accept checked under. */
   readonly roster: SessionRosterSnapshot;
   /**
@@ -93,6 +101,8 @@ interface CheckedAccept {
 
 export class SessionInitiator<SigningKey, DecapsulationKey> {
   readonly responder: string;
+  /** The service the hello opens. */
+  readonly service: ResponderService;
   readonly #options: SessionInitiatorOptions<SigningKey, DecapsulationKey>;
   readonly #hello: Uint8Array;
   readonly #helloObject: SignedObject;
@@ -111,6 +121,7 @@ export class SessionInitiator<SigningKey, DecapsulationKey> {
     start: HandshakeStart,
   ) {
     this.responder = options.responder;
+    this.service = serviceOf(options);
     this.#start = start;
     this.#options = options;
     this.#hello = hello;
@@ -127,14 +138,21 @@ export class SessionInitiator<SigningKey, DecapsulationKey> {
 
   /**
    * Makes Ki and signs the hello with the identity key alone, under the roster's version and
-   * epoch, for the handshake lifetime, addressed to the coordinator. Throws SessionRejection
+   * epoch, for the handshake lifetime, addressed to its service's audience. Throws SessionRejection
    * key_generation_failed or signing_failed, or RangeError for a responder or identity id that is
-   * no token or a roster that resolves the development key.
+   * no token, a service there is not, or a roster that resolves the development key.
+   *
+   * Refuses a service other than the coordinator's with a responder whose roster id is coordinator
+   * as responder_not_serving, before anything is made or signed: that hello's audience would be the
+   * coordinator's own, so it could not be told from a hello to the coordinator.
    */
   static async create<SigningKey, DecapsulationKey>(
     options: SessionInitiatorOptions<SigningKey, DecapsulationKey>,
   ): Promise<SessionInitiator<SigningKey, DecapsulationKey>> {
     checkOptions(options);
+    if (serviceOf(options) !== 'coordinator' && options.responder === HANDSHAKE_AUDIENCE) {
+      throw new SessionRejection('responder_not_serving');
+    }
     const { crypto } = options;
     const start = handshakeStart(options.clock);
     let ki: DecapsulationKeyPair<DecapsulationKey>;
@@ -185,10 +203,10 @@ export class SessionInitiator<SigningKey, DecapsulationKey> {
   /**
    * Checks `accept` in session.md's order: every signed-object check under the initiator's roster,
    * addressed to the initiator, except replay; no presence signature; signed by the responder the
-   * hello named, in the hello's suite; that responder holding node.route now; then the body, the
-   * hello's hash and Kr; and, with Ki, the encapsulation. Answers the open session and the finish
-   * frame, and releases Ki. Throws SessionRejection, changing nothing, for an accept refused; once
-   * one has passed, every later accept is pending_ended.
+   * hello named, in the hello's suite; that responder holding the service's permission now; then
+   * the body, the hello's hash and Kr; and, with Ki, the encapsulation. Answers the open session
+   * and the finish frame, and releases Ki. Throws SessionRejection, changing nothing, for an accept
+   * refused; once one has passed, every later accept is pending_ended.
    */
   async accept(accept: Uint8Array): Promise<AcceptedSession> {
     const bytes = copyBytes(accept, 'initiator: accept');
@@ -227,8 +245,8 @@ export class SessionInitiator<SigningKey, DecapsulationKey> {
     if (header.suite !== this.#helloObject.header.suite) {
       throw new SessionRejection('suite_mismatch');
     }
-    if (!roster.holdsNodeRoute(this.responder, wholeSeconds(clock.now()))) {
-      throw new SessionRejection('responder_not_routing');
+    if (!roster.holds(servicePermission(this.service), this.responder, wholeSeconds(clock.now()))) {
+      throw new SessionRejection(serviceNotHeld(this.service));
     }
     // Any other member is advisory, so a later responder can add one. Its bytes are signed and in
     // the accept hash all the same; the signed-object checks above ran before the body was read.
@@ -334,15 +352,20 @@ export class SessionInitiator<SigningKey, DecapsulationKey> {
 
 function checkOptions(options: SessionInitiatorOptions<unknown, unknown>): void {
   if (!isTokenString(options.responder)) throw new RangeError('initiator: responder is no token');
+  if (!isResponderService(serviceOf(options))) throw new RangeError('initiator: no such service');
   if (!isTokenString(options.identity.id)) throw new RangeError('initiator: identity is no token');
   if (options.roster.signers.entry({ kind: 'development-key' })) {
     throw new RangeError('initiator: the roster resolves the development key');
   }
 }
 
+const serviceOf = (options: SessionInitiatorOptions<unknown, unknown>): ResponderService =>
+  options.service ?? 'coordinator';
+
 /**
  * Signs a handshake message by the identity key alone, under the roster's version and epoch, for
- * the handshake lifetime, addressed to the coordinator. Any failure is signing_failed.
+ * the handshake lifetime, addressed to the service's audience for the responder: the hello's and
+ * the finish's are the same. Any failure is signing_failed.
  */
 async function sign(
   options: SessionInitiatorOptions<unknown, unknown>,
@@ -363,7 +386,7 @@ async function sign(
         rosterVersion: roster.signers.rosterVersion,
         signer: { kind: 'roster-key', id: identity.id },
         presenceSigner: null,
-        audience: HANDSHAKE_AUDIENCE,
+        audience: serviceAudience(serviceOf(options), options.responder),
       },
       body,
       { identity: identity.key },

@@ -1,7 +1,8 @@
 // The responder's side of the session handshake, test-only, from the engine's docs/spec/session.md
 // ("The hello", "The finish"), matching its SessionResponder and PendingSession: it checks the
 // vectors' hellos and finishes, and answers the session client's tests as the coordinator would.
-// The app is never a responder, so none of this is in the core.
+// It answers the one audience of its service: coordinator for the coordinator's own sessions, its
+// own roster id for a routed service. The app is never a responder, so none of this is in the core.
 import { equalBytes, toBase64, toHex } from '../src/bytes';
 import type {
   CryptoProvider,
@@ -29,12 +30,13 @@ import {
   asSessionRejection,
   decodeHandshakeBody,
   FINISH_BODY,
-  HANDSHAKE_AUDIENCE,
   HANDSHAKE_LIFETIME,
   HandshakeVerifier,
   HELLO_BODY,
   i2rInfo,
   r2iInfo,
+  type ResponderService,
+  serviceAudience,
   SessionRejection,
   sessionIdOf,
   transcriptHash,
@@ -48,6 +50,8 @@ type Crypto = CryptoProvider<unknown, unknown>;
 export interface ResponderOptions {
   readonly crypto: Crypto;
   readonly identity: SessionIdentity<unknown>;
+  /** The service it answers, which sets the audience of the hellos and finishes it takes. */
+  readonly service?: ResponderService;
   readonly roster: SessionRosterSnapshot;
   readonly clock: VerifierClock;
   readonly replayStore: ReplayStore;
@@ -58,23 +62,26 @@ export type AcceptExtras = Record<string, unknown>;
 
 export class SessionResponder {
   readonly #options: ResponderOptions;
+  /** Its service's audience, of the hellos it takes and of their finishes. */
+  readonly #audience: string;
   readonly #verifier: HandshakeVerifier;
 
   constructor(options: ResponderOptions) {
     this.#options = options;
+    this.#audience = serviceAudience(options.service ?? 'coordinator', options.identity.id);
     this.#verifier = new HandshakeVerifier(
       options.crypto,
       options.roster,
       options.clock,
-      HANDSHAKE_AUDIENCE,
+      this.#audience,
       options.replayStore,
     );
   }
 
   /**
    * Checks `hello` in session.md's order: every signed-object check, replay included, under the
-   * responder's roster to the coordinator; a roster identity's key alone; exactly its two members;
-   * this responder; Ki. Records it, and only then makes Kr and signs the accept.
+   * responder's roster to its service's audience; a roster identity's key alone; exactly its two
+   * members; this responder; Ki. Records it, and only then makes Kr and signs the accept.
    */
   async accept(hello: Uint8Array, extras: AcceptExtras = {}): Promise<PendingSession> {
     const { crypto, identity } = this.#options;
@@ -136,7 +143,7 @@ export class SessionResponder {
     );
     return new PendingSession({
       crypto,
-      verifier: new HandshakeVerifier(crypto, roster, this.#options.clock, HANDSHAKE_AUDIENCE),
+      verifier: new HandshakeVerifier(crypto, roster, this.#options.clock, this.#audience),
       accept,
       sessionId: sessionIdOf(helloHash),
       initiator,
@@ -150,7 +157,7 @@ export class SessionResponder {
 
 export interface PendingInit {
   readonly crypto: Crypto;
-  /** Checks the finish under the roster the hello was checked under, to the coordinator. */
+  /** Checks the finish under the roster the hello was checked under, to the hello's audience. */
   readonly verifier: HandshakeVerifier;
   readonly accept: Uint8Array;
   readonly sessionId: Uint8Array;
