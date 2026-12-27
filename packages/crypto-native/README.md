@@ -52,16 +52,21 @@ The module is native code, so Expo Go cannot load it: importing the package ther
 
 From the repository root, `npm test` runs the adapter's tests against a fake native module, and `npm run typecheck` type-checks the package.
 
-The CryptoKit code has its own tests, run with `xcodebuild test` on an iOS Simulator. The signing tests sign with the build's own signer and check each signature with the native `verify`, which the transcript holds to the core's verifier. The Secure Enclave signer's tests run wherever `SecureEnclave.isAvailable`: on a device, and on a simulator whose runtime emulates a Secure Enclave. The Keychain tests need a test host with a Keychain entitlement. The SwiftPM test host on a simulator has none, so there they skip, and only a device runs them. The tests also replay the provider transcript: every call the core's tests make with fixed inputs on the test providers, with what each gave, which CryptoKit must answer alike. `npm run vectors:native` writes it to `ios/Tests/provider-transcript.json`, which git ignores; the tests fail without it. They also check the engine's vectors in `spec/engine` directly, and read both through `#filePath`, which the simulator can read.
+The CryptoKit code has its own tests, run with `xcodebuild test` on an iOS Simulator. The signing tests sign with the build's own signer and check each signature with the native `verify`, which the transcript holds to the core's verifier. The Secure Enclave signer's tests run wherever `SecureEnclave.isAvailable`: on a device, and on a simulator whose runtime emulates a Secure Enclave. The Keychain tests need a test host with a Keychain entitlement. The SwiftPM test host on a simulator has none, so there, and only there, they skip. `ios/KeychainHost` is an empty app that hosts them on a simulator instead: signed to run locally, with no signing identity and no team, it gets the entitlement, and there a refused Keychain fails them rather than skipping. On a device they run in the package's own tests. The tests also replay the provider transcript: every call the core's tests make with fixed inputs on the test providers, with what each gave, which CryptoKit must answer alike. `npm run vectors:native` writes it to `ios/Tests/provider-transcript.json`, which git ignores; the tests fail without it. They also check the engine's vectors in `spec/engine` directly, and read both through `#filePath`, which the simulator can read.
 
-The `native` GitHub Actions workflow runs those tests and builds the app with the module for both platforms. It only checks: it holds no secrets and never signs or uploads. To run the same locally:
+The `native` GitHub Actions workflow runs those tests, the Keychain tests in the host app, and a check that a device build of the module has no software signer. It notes how many Secure Enclave signer tests ran and how many skipped on its simulator. It bundles the JavaScript for iOS, once for the app and once with this package as the entry, as the app does not import the package yet and Babel can refuse code that TypeScript and Vitest accept. It also builds the app with the module for both platforms. It only checks: it holds no secrets, signs with no identity and uploads nothing. To run the same locally:
 
 ```sh
 # iOS: Xcode 26 or later, an iOS 26 or later simulator, and CocoaPods
 npm run vectors:native
 (cd packages/crypto-native/ios && xcodebuild test -scheme CerebryteCryptoCore \
   -destination "id=$(../../../.github/scripts/ios-simulator.sh)" CODE_SIGNING_ALLOWED=NO)
+(cd packages/crypto-native/ios/KeychainHost && xcodebuild test -project KeychainHost.xcodeproj \
+  -scheme KeychainHost -destination "id=$(../../../../.github/scripts/ios-simulator.sh)" \
+  -only-testing:KeychainHostTests/KeychainTests)
+(cd packages/crypto-native/ios && ../../../.github/scripts/ios-device-signer.sh "$(mktemp -d)")
 cd apps/mobile
+../../.github/scripts/ios-bundle.sh "$(mktemp -d)"
 npx expo prebuild -p ios --no-install
 (cd ios && pod install)
 (cd ios && xcodebuild build -workspace Cerebryte.xcworkspace -scheme Cerebryte \
@@ -78,7 +83,7 @@ Prebuild writes `apps/mobile/ios` and `apps/mobile/android`, which git ignores.
 
 ### On a device
 
-CI runs no test on a device, so the Keychain tests and the Secure Enclave on real hardware are checked by hand. You need Xcode 26 or later, an iPhone on iOS 26 or later with Developer Mode on, connected to the Mac and trusted, and an Apple development team signed in to Xcode. The tests run as a signed debug build. The transcript and vector tests read files on the Mac, which a device cannot reach, so run only the signing tests:
+CI runs no test on a device, so the Secure Enclave on real hardware, and the Keychain there, are checked by hand. You need Xcode 26 or later, an iPhone on iOS 26 or later with Developer Mode on, connected to the Mac and trusted, and an Apple development team signed in to Xcode. The tests run as a signed debug build. The transcript and vector tests read files on the Mac, which a device cannot reach, so run only the signing tests:
 
 ```sh
 cd packages/crypto-native/ios

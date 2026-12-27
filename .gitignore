@@ -14,6 +14,7 @@ apps/mobile/android/
 packages/crypto-native/ios/.build/
 packages/crypto-native/ios/.swiftpm/
 packages/crypto-native/ios/Tests/provider-transcript.json
+packages/crypto-native/ios/KeychainHost/**/xcuserdata/
 
 # Local configuration and signing material
 .env

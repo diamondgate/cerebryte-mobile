@@ -6,8 +6,9 @@ import XCTest
 @testable import CerebryteCryptoCore
 
 /// Storing signing keys in the Keychain: generate, reload, sign, delete. Only a test host with a
-/// Keychain entitlement can reach the Keychain. A test bundle run on a device from Xcode has one;
-/// the SwiftPM test host on a simulator has none, so there these skip, and CI runs none of them.
+/// Keychain entitlement can reach the Keychain. The SwiftPM test host on a simulator has none, so
+/// there these skip. They run in the KeychainHost app on a simulator, which CI runs, and on a
+/// device, and in either a Keychain refused for want of an entitlement fails them.
 /// Every key a test stores is deleted after it.
 final class KeychainTests: XCTestCase {
   private let message = SigningKeyChecks.message
@@ -21,9 +22,15 @@ final class KeychainTests: XCTestCase {
       kSecAttrAccount: String(repeating: "f", count: 32), kSecReturnData: true,
     ]
     let status = SecItemCopyMatching(query as CFDictionary, &item)
-    try XCTSkipIf(
-      status == errSecMissingEntitlement, "this test host has no Keychain entitlement")
-    XCTAssertEqual(status, errSecItemNotFound)
+    #if targetEnvironment(simulator) && !KEYCHAIN_HOST
+      try XCTSkipIf(
+        status == errSecMissingEntitlement,
+        "the SwiftPM test host has no Keychain entitlement: the KeychainHost app runs these")
+    #endif
+    guard status == errSecItemNotFound else {
+      XCTFail("the Keychain answered status \(status)")
+      throw CryptoFailure.keychain("setUp", status)
+    }
   }
 
   override func tearDownWithError() throws {
@@ -90,6 +97,24 @@ final class KeychainTests: XCTestCase {
     #if !targetEnvironment(simulator)
       XCTAssertEqual(key.protection, SigningKeyProtection(mldsa: .hardware, ecdsa: .hardware))
     #endif
+  }
+
+  /// Readable after first unlock, only on this device, and never synchronized.
+  func testStoresTheItemWithTheDecidedAttributes() throws {
+    let key = try generate()
+    var item: CFTypeRef?
+    let query: [CFString: Any] = [
+      kSecClass: kSecClassGenericPassword, kSecAttrService: SigningKeyStore.service,
+      kSecAttrAccount: key.id, kSecReturnAttributes: true,
+      kSecAttrSynchronizable: kSecAttrSynchronizableAny,
+    ]
+    XCTAssertEqual(SecItemCopyMatching(query as CFDictionary, &item), errSecSuccess)
+    let attributes = try XCTUnwrap(item as? [String: Any])
+    XCTAssertEqual(
+      attributes[kSecAttrAccessible as String] as? String,
+      kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
+    XCTAssertEqual(attributes[kSecAttrSynchronizable as String] as? Bool, false)
+    XCTAssertEqual(attributes[kSecAttrService as String] as? String, "CerebryteCrypto.signingKey")
   }
 
   func testRefusesStoredItemsItDidNotWrite() throws {
