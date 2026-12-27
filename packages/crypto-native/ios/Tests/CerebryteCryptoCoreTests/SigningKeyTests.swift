@@ -175,6 +175,17 @@ final class SigningKeyTests: XCTestCase {
     }
   }
 
+  /// What is already stored must stay readable: changing any of these orphans every stored key.
+  func testKeepsTheStoredFormatsNames() {
+    XCTAssertEqual(SigningKeyStore.service, "CerebryteCrypto.signingKey")
+    XCTAssertEqual(
+      SecureEnclaveSigners.recordTag, Data("cerebryte-secure-enclave-signing-key-v1\n".utf8))
+    #if targetEnvironment(simulator)
+      XCTAssertEqual(
+        SimulatorSigners.recordTag, Data("cerebryte-simulator-signing-key-v1\n".utf8))
+    #endif
+  }
+
   func testNeverWritesKeyMaterialIntoItsDescription() throws {
     let key = try key()
     XCTAssertEqual("\(key)", "SigningKey(redacted)")
