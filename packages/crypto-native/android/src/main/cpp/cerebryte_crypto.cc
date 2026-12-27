@@ -29,6 +29,8 @@ constexpr size_t kCompositePublicKeyBytes = kMldsaPublicKeyBytes + kEcdsaPublicK
 constexpr size_t kTagBytes = 16;
 constexpr size_t kAesKeyBytes = 32;
 constexpr size_t kNonceBytes = 12;
+// The longest plaintext a seal takes: its ciphertext and tag must fit a Java array.
+constexpr size_t kMaxSealInputBytes = INT32_MAX - kTagBytes;
 
 // A copy of a Java byte array, in memory BoringSSL allocates and cleanses when it frees it. The
 // shim works on the copy, so the bytes it checks are the bytes it uses.
@@ -107,9 +109,12 @@ struct CompositeKey {
   bssl::UniquePtr<EC_KEY> ecdsa;
 };
 
-// Parses mldsaPK || tradPK (RFC 10073 section 4.1), refusing any bytes that are not the canonical
-// encoding: each half must parse and re-encode to exactly the bytes given. BoringSSL refuses a
-// P-256 point off the curve, or with a coordinate not below the field prime, as it parses it.
+// Parses mldsaPK || tradPK (RFC 10073 section 4.1). BoringSSL's parsers already take only the
+// canonical encoding of each half: MLDSA65_parse_public_key takes exactly 1952 bytes, any of
+// which encode a key, and EC_POINT_oct2point refuses a P-256 point off the curve, or with a
+// coordinate not below the field prime. The checks that each half re-encodes to exactly the bytes
+// given are defence in depth behind those parsers: no input the tests hold reaches them, so the
+// tests do not pin them.
 bool ParseCompositeKey(const Bytes &bytes, CompositeKey *out) {
   if (bytes.size() != kCompositePublicKeyBytes) {
     return false;
@@ -162,9 +167,10 @@ CEREBRYTE_JNI(jboolean, compositeCheckPublicKey)(JNIEnv *env, jobject, jbyteArra
 
 // RFC 10073 section 3.3 for MLDSA65-ECDSA-P256-SHA512 over the message representative M' the
 // Kotlin side frames: true only if both halves verify. ML-DSA-65 verifies M' under
-// `mldsa_context`, the scheme's label. The ECDSA half must be DER that re-encodes to exactly the
-// bytes received, and verifies over SHA-256 of M'; BoringSSL refuses r or s outside 1 to n - 1 and
-// accepts a high S.
+// `mldsa_context`, the scheme's label. The ECDSA half must be DER, and verifies over SHA-256 of M';
+// BoringSSL refuses r or s outside 1 to n - 1 and accepts a high S. ECDSA_SIG_from_bytes already
+// takes only strict DER with nothing after it; the check that it re-encodes to exactly the bytes
+// received is defence in depth behind that parser, which the tests do not pin.
 CEREBRYTE_JNI(jboolean, compositeVerify)
 (JNIEnv *env, jobject, jbyteArray public_key, jbyteArray signature, jbyteArray representative,
  jbyteArray mldsa_context) {
@@ -315,7 +321,7 @@ CEREBRYTE_JNI(jbyteArray, hpkeSeal)
   ClearErrors clear;
   Bytes ad(env, additional_data);
   Bytes in(env, plaintext);
-  if (!ad.ok() || !in.ok()) {
+  if (!ad.ok() || !in.ok() || in.size() > kMaxSealInputBytes) {
     return nullptr;
   }
   const size_t expected = in.size() + kTagBytes;
@@ -373,7 +379,8 @@ CEREBRYTE_JNI(jbyteArray, aesGcmSeal)
   Bytes in(env, plaintext);
   Bytes ad(env, additional_data);
   if (!key_bytes.ok() || !nonce_bytes.ok() || !in.ok() || !ad.ok() ||
-      key_bytes.size() != kAesKeyBytes || nonce_bytes.size() != kNonceBytes) {
+      key_bytes.size() != kAesKeyBytes || nonce_bytes.size() != kNonceBytes ||
+      in.size() > kMaxSealInputBytes) {
     return nullptr;
   }
   bssl::UniquePtr<EVP_AEAD_CTX> aead(EVP_AEAD_CTX_new(EVP_aead_aes_256_gcm(), key_bytes.data(),
