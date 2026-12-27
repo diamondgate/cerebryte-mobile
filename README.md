@@ -34,7 +34,7 @@ In `apps/mobile`, `npm start` starts the Expo development server and `npm run ex
 
 The `ci` GitHub Actions workflow runs all of these checks, plus the export and the engine spec's provenance check (its files match the engine repo at the pinned commit, which is on the engine's `main`), on every pull request and push to `main`. It only checks: it holds no secrets and never deploys, signs or publishes.
 
-The `native` workflow builds the app with the native module for the iOS Simulator and for Android, when a pull request changes something those builds read, and on every push to `main`. It is check-only in the same way.
+The `native` workflow tests the native module's CryptoKit code on an iOS Simulator, replaying the provider transcript `npm run vectors:native` writes, and builds the app with the module for the iOS Simulator and for Android, when a pull request changes something those read, and on every push to `main`. It is check-only in the same way.
 
 ## Contributing
 

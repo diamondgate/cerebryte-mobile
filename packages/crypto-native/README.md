@@ -38,10 +38,15 @@ The module is native code, so Expo Go cannot load it: importing the package ther
 
 From the repository root, `npm test` runs the adapter's tests against a fake native module, and `npm run typecheck` type-checks the package.
 
-The `native` GitHub Actions workflow builds the app with the module for both platforms. It only checks: it holds no secrets and never signs or uploads. To run the same builds locally:
+The CryptoKit code has its own tests, run with `xcodebuild test` on an iOS Simulator. They replay the provider transcript: every call the core's tests make with fixed inputs on the test providers, with what each gave, which CryptoKit must answer alike. `npm run vectors:native` writes it to `ios/Tests/provider-transcript.json`, which git ignores; the tests fail without it. They also check the engine's vectors in `spec/engine` directly, and read both through `#filePath`, which the simulator can read.
+
+The `native` GitHub Actions workflow runs those tests and builds the app with the module for both platforms. It only checks: it holds no secrets and never signs or uploads. To run the same locally:
 
 ```sh
-# iOS: Xcode 26 or later and CocoaPods
+# iOS: Xcode 26 or later, an iOS 26 or later simulator, and CocoaPods
+npm run vectors:native
+(cd packages/crypto-native/ios && xcodebuild test -scheme CerebryteCryptoCore \
+  -destination "id=$(../../../.github/scripts/ios-simulator.sh)" CODE_SIGNING_ALLOWED=NO)
 cd apps/mobile
 npx expo prebuild -p ios --no-install
 (cd ios && pod install)
