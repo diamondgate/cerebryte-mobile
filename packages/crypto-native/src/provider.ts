@@ -2,7 +2,7 @@
 // the Java platform providers on Android. The adapter checks every argument against the contract's
 // bounds before the native call and every answer after it. A method the native module does not
 // have yet fails closed: it rejects as unsupported, or resolves false where the contract says it
-// never rejects. Android cannot sign yet.
+// never rejects.
 // This file imports nothing from Expo, so it is tested against a fake native module.
 import { copyBytes, MAX_RANDOM_BYTES } from '@cerebryte-mobile/core';
 import type {
@@ -307,8 +307,7 @@ class RecipientContext implements HpkeRecipientContext {
 
 /**
  * The platform's CryptoProvider, and the module's own signing key calls, which the core does not
- * make. Where the native module cannot sign, as on Android so far, each signing call rejects as
- * unsupported.
+ * make. Where the native module cannot sign, each signing call rejects as unsupported.
  */
 export interface NativeCryptoProvider extends CryptoProvider<
   SigningKeyHandle,
@@ -338,8 +337,11 @@ export interface NativeCryptoProvider extends CryptoProvider<
   signingKeyId(key: SigningKeyHandle): Promise<string>;
 
   /**
-   * Where each half of `key` is held: `hardware` for the Secure Enclave, `software` for the
-   * simulator's in-memory keys.
+   * Where each half of `key` is held: `hardware` for a key that never leaves secure hardware,
+   * `software` for one in the app's memory. On iOS, both halves are `hardware` on a device, in the
+   * Secure Enclave, and `software` on the simulator. On Android, the ECDSA half is `hardware`, in
+   * the Keystore's StrongBox or trusted execution environment, and the ML-DSA-65 half `software`,
+   * as it signs in the app's memory, though its seed is stored wrapped by the Keystore.
    */
   signingKeyProtection(key: SigningKeyHandle): Promise<SigningKeyProtection>;
 }

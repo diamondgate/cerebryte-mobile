@@ -12,7 +12,7 @@ object CompositeSignature {
   private val PREFIX = "CompositeAlgorithmSignatures2025".toByteArray(Charsets.US_ASCII)
 
   /** Bound into M' and also passed to ML-DSA as its own context (section 3.2, steps 2 and 4). */
-  private val LABEL = "COMPSIG-MLDSA65-ECDSA-P256-SHA512".toByteArray(Charsets.US_ASCII)
+  internal val LABEL = "COMPSIG-MLDSA65-ECDSA-P256-SHA512".toByteArray(Charsets.US_ASCII)
 
   /** len(ctx) is a single byte (section 2.2). */
   const val MAX_CONTEXT_SIZE = 255

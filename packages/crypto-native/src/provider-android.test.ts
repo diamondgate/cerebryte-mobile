@@ -1,13 +1,15 @@
-// The adapter over the Android module: the checks, X-Wing, HPKE and AES-GCM on BoringSSL, and no
-// signing yet. The fake has the functions the Kotlin module defines, and no others;
-// scripts/crypto-native-android.test.mjs holds the Kotlin module to the adapter's names.
+// The adapter over the Android module: signing on the Keystore and BoringSSL, and the checks,
+// X-Wing, HPKE and AES-GCM on BoringSSL. The fake has the functions the Kotlin module defines, and
+// no others; scripts/crypto-native-android.test.mjs holds the Kotlin module to the adapter's names.
+// provider-signing.test.ts covers the adapter's signing calls on any platform.
 import { concatBytes } from '@cerebryte-mobile/core';
 import { describe, expect, it, vi } from 'vitest';
-import { createNativeCryptoProvider, UnsupportedError } from './provider';
+import { createNativeCryptoProvider } from './provider';
 import type { CryptoNativeModule } from './provider';
 
 const filled = (length: number, value: number) => new Uint8Array(length).fill(value);
 const TAG = filled(16, 0x7a);
+const ID = 'cd'.repeat(16);
 
 function handle<Methods extends object>(methods: Methods) {
   return {
@@ -17,9 +19,21 @@ function handle<Methods extends object>(methods: Methods) {
   };
 }
 
+/** A stand-in for the Android module's signing key, as a device's Keystore holds it. */
+const signingKey = () =>
+  handle({
+    keyId: vi.fn(async () => ID),
+    publicKey: vi.fn(async () => filled(2017, 0x50)),
+    protection: vi.fn(async () => ({ mldsa: 'software' as const, ecdsa: 'hardware' as const })),
+    sign: vi.fn(async (_message: Uint8Array, _context: Uint8Array) => filled(3309 + 71, 0x5e)),
+  });
+
 /** A stand-in for the Android module, every call recorded. */
 function fakeAndroid() {
   const native = {
+    generateSigningKey: vi.fn(async () => signingKey()),
+    loadSigningKey: vi.fn(async (_id: string) => signingKey()),
+    deleteSigningKey: vi.fn(async (_id: string): Promise<void> => undefined),
     sha256: vi.fn(async (_data: Uint8Array) => filled(32, 0x25)),
     sha512: vi.fn(async (_data: Uint8Array) => filled(64, 0x51)),
     randomBytes: vi.fn(async (length: number) => filled(length, 0xaa)),
@@ -99,26 +113,33 @@ describe('the Android module', () => {
     expect(native.aesGcmOpen).toHaveBeenCalledTimes(1);
   });
 
-  const signing = [
-    'generateSigningKey',
-    'signingPublicKey',
-    'sign',
-    'loadSigningKey',
-    'deleteSigningKey',
-    'releaseSigningKey',
-    'signingKeyId',
-    'signingKeyProtection',
-  ] as const;
-
-  it.each(signing)('rejects %s as unsupported, as it cannot sign yet', async (method) => {
+  it('generates, signs with, loads and deletes signing keys natively', async () => {
     const { native, provider } = fakeAndroid();
-    const call = provider[method] as (...args: unknown[]) => Promise<unknown>;
-    const error: unknown = await call(Uint8Array.of(1), Uint8Array.of(2)).catch(
-      (reason: unknown) => reason,
+    const key = await provider.generateSigningKey();
+
+    await expect(provider.signingKeyId(key)).resolves.toBe(ID);
+    await expect(provider.signingPublicKey(key)).resolves.toEqual(filled(2017, 0x50));
+    await expect(provider.sign(key, Uint8Array.of(1), Uint8Array.of(2))).resolves.toEqual(
+      filled(3309 + 71, 0x5e),
+    );
+    const loaded = await provider.loadSigningKey(ID);
+    await provider.deleteSigningKey(ID);
+    await expect(provider.sign(loaded, Uint8Array.of(1), Uint8Array.of())).rejects.toThrow(
+      'The signing key is released',
     );
 
-    expect(error).toBeInstanceOf(UnsupportedError);
-    expect((error as Error).message).toContain(method);
-    for (const fn of Object.values(native)) expect(fn).not.toHaveBeenCalled();
+    expect(native.generateSigningKey).toHaveBeenCalledTimes(1);
+    expect(native.loadSigningKey).toHaveBeenCalledWith(ID);
+    expect(native.deleteSigningKey).toHaveBeenCalledWith(ID);
+  });
+
+  it('reports the ML-DSA-65 half as software and the ECDSA half as hardware', async () => {
+    const { provider } = fakeAndroid();
+    const key = await provider.generateSigningKey();
+
+    await expect(provider.signingKeyProtection(key)).resolves.toEqual({
+      mldsa: 'software',
+      ecdsa: 'hardware',
+    });
   });
 });

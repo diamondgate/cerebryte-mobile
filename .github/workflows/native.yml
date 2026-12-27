@@ -3,8 +3,8 @@ name: native
 # Check-only: tests the native module's CryptoKit code on an iOS Simulator, with its Keychain tests
 # in a host app signed to run locally, checks a device build of it has no software signer, bundles
 # the JavaScript, builds the app with the module for the iOS Simulator and for Android, and tests
-# the module's BoringSSL code on an Android emulator. No secrets, no signing identity and no
-# uploads.
+# the module's BoringSSL and Keystore code on an Android emulator, with the core's verifier checking
+# what it signed. No secrets, no signing identity and no uploads.
 on:
   pull_request:
   push:
@@ -250,7 +250,8 @@ jobs:
           disable-animations: false
           script: echo "Created the AVD snapshot"
 
-      # Replays the transcript against BoringSSL, with the module's own tests, on the emulator.
+      # Replays the transcript against BoringSSL, with the module's own tests, signing included, on
+      # the emulator.
       - name: Test the BoringSSL code on the Android emulator
         if: steps.scope.outputs.native == 'true'
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
@@ -265,16 +266,29 @@ jobs:
           script: ./gradlew :cerebryte-mobile-crypto-native:connectedDebugAndroidTest --no-daemon -PreactNativeArchitectures=x86_64
 
       # A renamed or emptied suite would leave less to run, and pass: the transcript replay must have
-      # run, and no fewer tests than the module had when this was set.
+      # run, and no fewer tests than the module had when this was set. The emulator's Keystore may
+      # hold keys in software, which only the tests take there; this notes which level it gave.
       - name: Count the instrumentation tests
         if: steps.scope.outputs.native == 'true'
         run: |
-          results=$(cat packages/crypto-native/android/build/outputs/androidTest-results/connected/debug/*.xml)
+          debug=packages/crypto-native/android/build/outputs/androidTest-results/connected/debug
+          results=$(cat "$debug"/*.xml)
           tests=$(grep -o '<testcase ' <<< "$results" | wc -l)
           skipped=$(grep -c '<skipped' <<< "$results" || true)
           grep -q 'testsuite name="expo.modules.cerebrytecrypto.crypto.TranscriptTest" tests="1" failures="0" errors="0" skipped="0"' <<< "$results"
           echo "::notice title=Android instrumentation tests::$tests ran, $skipped skipped"
-          test "$tests" -ge 47
+          levels=$(cat "$debug"/*/logcat-expo.modules.cerebrytecrypto.crypto.SigningKeyTest-reportsWhereEachHalfIsHeld.txt | grep -o 'Keystore levels: .*' | head -n 1)
+          test -n "$levels"
+          echo "::notice title=Android Keystore on the emulator::$levels"
+          test "$tests" -ge 74
+
+      # The core's own verifier, the test provider over Node's WebCrypto, checks the signatures the
+      # signing tests made, which Gradle copied off the emulator.
+      - name: Check the emulator's signatures with the core's verifier
+        if: steps.scope.outputs.native == 'true'
+        env:
+          CEREBRYTE_NATIVE_SIGNATURES: packages/crypto-native/android/build/outputs/connected_android_test_additional_output
+        run: npx vitest run scripts/native-signatures.test.mjs
 
       # Devices are arm64, and need the 16 KB alignment most, so the library built for arm64-v8a is
       # checked as well, with no emulator. Built last, as it replaces the x86_64 APK.

@@ -1,8 +1,16 @@
 package expo.modules.cerebrytecrypto.crypto
 
+import android.content.Context
+import android.os.Build
+import android.security.keystore.KeyInfo
 import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
 import java.io.FileNotFoundException
+import java.security.KeyFactory
+import java.security.KeyStore
 import java.util.Base64
+import javax.crypto.SecretKey
+import javax.crypto.SecretKeyFactory
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert
@@ -31,6 +39,62 @@ object Fixtures {
     InstrumentationRegistry.getInstrumentation().context.assets.open(name).use {
       it.readBytes().toString(Charsets.UTF_8)
     }
+}
+
+/**
+ * A signing key store in the test APK's own storage and Keystore, which deletes, once the test is
+ * done, every key the test made through it or named with [track]. On a device it is the app's
+ * store, which takes only keys in secure hardware. On an emulator, whose Keystore may hold every
+ * key in software, it takes those too, through a policy only the tests have, so the signing code
+ * is tested there; SigningKeyTest reports which the emulator had.
+ */
+class TestSigningKeys {
+  val context: Context = InstrumentationRegistry.getInstrumentation().targetContext
+  val store =
+    if (ON_EMULATOR) SigningKeyStore(context, EVERY_LEVEL) else SigningKeyStore(context)
+  private val ids = mutableListOf<String>()
+
+  fun generate(): SigningKey = store.generate().also { ids += it.id }
+
+  /** A fresh id, deleted once the test is done. */
+  fun track(id: String = freshId()): String = id.also { ids += it }
+
+  val directory = File(context.noBackupFilesDir, SigningKeyStore.DIRECTORY)
+
+  fun recordFile(id: String) = File(directory, id)
+
+  /** Deletes every key made or named. */
+  fun deleteAll() {
+    for (id in ids) store.delete(id)
+  }
+
+  companion object {
+    /** Whether the tests run on the Android emulator, whose hardware is "ranchu". */
+    val ON_EMULATOR = Build.HARDWARE == "ranchu" || Build.HARDWARE == "goldfish"
+
+    /** Every level the Keystore names, software included: for an emulator's store alone. */
+    private val EVERY_LEVEL = KeystorePolicy { true }
+
+    fun freshId(): String =
+      SecureRandomBytes.bytes(16.0).joinToString("") {
+        (it.toInt() and 0xff).toString(16).padStart(2, '0')
+      }
+
+    /** The Android Keystore, loaded. */
+    fun keyStore(): KeyStore = KeyStore.getInstance(SigningKeyStore.PROVIDER).apply { load(null) }
+
+    /** What the Keystore says of the key under [alias]. */
+    fun keyInfo(alias: String): KeyInfo {
+      val key = keyStore().getKey(alias, null)
+      return if (key is SecretKey) {
+        SecretKeyFactory.getInstance(key.algorithm, SigningKeyStore.PROVIDER)
+          .getKeySpec(key, KeyInfo::class.java) as KeyInfo
+      } else {
+        KeyFactory.getInstance(key.algorithm, SigningKeyStore.PROVIDER)
+          .getKeySpec(key, KeyInfo::class.java)
+      }
+    }
+  }
 }
 
 /** Standard base64, as the vectors and the transcript give bytes. */
