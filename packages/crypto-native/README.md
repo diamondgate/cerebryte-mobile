@@ -63,7 +63,7 @@ npm run vectors:native
   -destination "id=$(../../../.github/scripts/ios-simulator.sh)" CODE_SIGNING_ALLOWED=NO)
 (cd packages/crypto-native/ios/KeychainHost && xcodebuild test -project KeychainHost.xcodeproj \
   -scheme KeychainHost -destination "id=$(../../../../.github/scripts/ios-simulator.sh)" \
-  -only-testing:KeychainHostTests/KeychainTests)
+  -only-testing:KeychainHostTests/KeychainTests SWIFT_SUPPRESS_WARNINGS=NO)
 (cd packages/crypto-native/ios && ../../../.github/scripts/ios-device-signer.sh "$(mktemp -d)")
 cd apps/mobile
 ../../.github/scripts/ios-bundle.sh "$(mktemp -d)"

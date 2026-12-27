@@ -81,6 +81,8 @@ jobs:
 
       # The SwiftPM test host on a simulator has no Keychain entitlement, so the Keychain tests run
       # in an empty host app signed to run locally: no signing identity, no team, no secrets.
+      # Xcode 26 suppresses a package dependency's warnings, which the compiler refuses alongside
+      # the package's warnings-as-errors; SWIFT_SUPPRESS_WARNINGS=NO keeps them, and so keeps it.
       - name: Test the Keychain in a host app on the iOS Simulator
         if: steps.scope.outputs.native == 'true'
         working-directory: packages/crypto-native/ios/KeychainHost
@@ -89,7 +91,8 @@ jobs:
           simulator=$("$GITHUB_WORKSPACE/.github/scripts/ios-simulator.sh")
           xcodebuild test -project KeychainHost.xcodeproj -scheme KeychainHost \
             -destination "id=$simulator" -derivedDataPath "$RUNNER_TEMP/keychain-host" \
-            -only-testing:KeychainHostTests/KeychainTests | tee "$RUNNER_TEMP/keychain-host.log"
+            -only-testing:KeychainHostTests/KeychainTests SWIFT_SUPPRESS_WARNINGS=NO \
+            | tee "$RUNNER_TEMP/keychain-host.log"
           # A renamed suite would leave -only-testing nothing to run, and pass.
           grep -q "^Test Suite 'KeychainTests' passed" "$RUNNER_TEMP/keychain-host.log"
 
