@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import vector from '../../../spec/engine/rfc10073-mldsa65-ecdsa-p256-sha512.json' with { type: 'json' };
+import signedObjects from '../../../spec/engine/signed-object.json' with { type: 'json' };
 import { fromHex } from '../src/bytes';
 import { MAX_RANDOM_BYTES } from '../src/crypto/provider';
 import {
@@ -133,8 +134,10 @@ describe('the Node provider with tampered input', () => {
     expect(await verify(publicKey, mixed, message, context)).toBe(false);
   });
 
-  it('refuses the signature under a key with either half flipped, or a fresh key', async () => {
-    const other = await nodeProvider.signingPublicKey(await nodeProvider.generateSigningKey());
+  it('refuses the signature under a key with either half flipped, or another key', async () => {
+    const signer = signedObjects.verifier.signers[0];
+    if (!signer) throw new Error('signed-object.json has no signers');
+    const other = bytes(signer.identity_public_key);
     const otherMldsa = concat(other.subarray(0, MLDSA_PUBLIC_KEY_LENGTH), publicKey.subarray(-65));
     const otherEcdsa = concat(publicKey.subarray(0, MLDSA_PUBLIC_KEY_LENGTH), other.subarray(-65));
     for (const key of [flip(publicKey, 0), other, otherMldsa, otherEcdsa]) {

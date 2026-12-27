@@ -22,5 +22,113 @@ public class CerebryteCryptoModule: Module {
     Function("elapsedMilliseconds") { () -> Double in
       ElapsedClock.milliseconds()
     }
+
+    AsyncFunction("checkPublicKey") { (publicKey: Data) -> Bool in
+      CompositeSignature.checkPublicKey(publicKey)
+    }
+
+    AsyncFunction("verify") {
+      (publicKey: Data, signature: Data, message: Data, context: Data) -> Bool in
+      CompositeSignature.verify(
+        publicKey: publicKey, signature: signature, message: message, context: context)
+    }
+
+    AsyncFunction("checkEncapsulationKey") { (publicKey: Data) -> Bool in
+      XWingKey.checkEncapsulationKey(publicKey)
+    }
+
+    AsyncFunction("generateDecapsulationKey") { () throws -> DecapsulationKeyObject in
+      DecapsulationKeyObject(try XWingKey.generate())
+    }
+
+    AsyncFunction("setupSender") {
+      (recipientPublicKey: Data, info: Data) throws -> HpkeSenderObject in
+      HpkeSenderObject(try Hpke.setupSender(recipientPublicKey: recipientPublicKey, info: info))
+    }
+
+    AsyncFunction("setupRecipient") {
+      (key: DecapsulationKeyObject, encapsulation: Data, info: Data) throws -> HpkeRecipientObject
+      in
+      HpkeRecipientObject(
+        try Hpke.setupRecipient(key: key.key, encapsulation: encapsulation, info: info))
+    }
+
+    AsyncFunction("aesGcmSeal") {
+      (key: Data, nonce: Data, plaintext: Data, additionalData: Data) throws -> Data in
+      try AesGcm.seal(key: key, nonce: nonce, plaintext: plaintext, additionalData: additionalData)
+    }
+
+    AsyncFunction("aesGcmOpen") {
+      (key: Data, nonce: Data, ciphertext: Data, additionalData: Data) throws -> Data in
+      try AesGcm.open(
+        key: key, nonce: nonce, ciphertext: ciphertext, additionalData: additionalData)
+    }
+
+    // The handle classes have no constructor, so JavaScript cannot make one: only the functions
+    // above mint them. releaseAsync drops the key or context, and the adapter then calls Expo's
+    // release() to detach the JavaScript object from it.
+    Class(DecapsulationKeyObject.self) {
+      AsyncFunction("publicKey") { (object: DecapsulationKeyObject) -> Data in
+        object.key.publicKey
+      }
+
+      AsyncFunction("releaseAsync") { (object: DecapsulationKeyObject) in
+        object.key.release()
+      }
+    }
+
+    Class(HpkeSenderObject.self) {
+      AsyncFunction("encapsulation") { (object: HpkeSenderObject) -> Data in
+        object.context.encapsulation
+      }
+
+      AsyncFunction("seal") {
+        (object: HpkeSenderObject, additionalData: Data, plaintext: Data) throws -> Data in
+        try object.context.seal(plaintext, authenticating: additionalData)
+      }
+
+      AsyncFunction("releaseAsync") { (object: HpkeSenderObject) in
+        object.context.release()
+      }
+    }
+
+    Class(HpkeRecipientObject.self) {
+      // Nil, which JavaScript gets as null, for a ciphertext that does not open.
+      AsyncFunction("open") {
+        (object: HpkeRecipientObject, additionalData: Data, ciphertext: Data) throws -> Data? in
+        try object.context.open(ciphertext, authenticating: additionalData)
+      }
+
+      AsyncFunction("releaseAsync") { (object: HpkeRecipientObject) in
+        object.context.release()
+      }
+    }
+  }
+}
+
+/// An X-Wing private key, held natively behind its lock; JavaScript holds only the handle.
+final class DecapsulationKeyObject: SharedObject, @unchecked Sendable {
+  let key: XWingKey
+
+  init(_ key: XWingKey) {
+    self.key = key
+  }
+}
+
+/// An HPKE sending context, held natively behind its lock.
+final class HpkeSenderObject: SharedObject, @unchecked Sendable {
+  let context: HpkeSenderContext
+
+  init(_ context: HpkeSenderContext) {
+    self.context = context
+  }
+}
+
+/// An HPKE receiving context, held natively behind its lock.
+final class HpkeRecipientObject: SharedObject, @unchecked Sendable {
+  let context: HpkeRecipientContext
+
+  init(_ context: HpkeRecipientContext) {
+    self.context = context
   }
 }

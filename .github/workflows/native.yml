@@ -1,7 +1,7 @@
 name: native
 
-# Check-only: builds the app with the native module for the iOS Simulator and for Android, with no
-# secrets, no signing and no uploads.
+# Check-only: tests the native module's CryptoKit code on an iOS Simulator and builds the app with
+# the module for the iOS Simulator and for Android, with no secrets, no signing and no uploads.
 on:
   pull_request:
   push:
@@ -33,7 +33,7 @@ jobs:
 
       - name: Decide whether the native build's inputs changed
         id: scope
-        run: .github/scripts/native-scope.sh
+        run: .github/scripts/native-scope.sh ios
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: steps.scope.outputs.native == 'true'
@@ -54,6 +54,21 @@ jobs:
         run: |
           xcodebuild -version
           pod --version
+
+      # What the core's tests ask of the test providers with fixed inputs, and what each gave.
+      - name: Record the provider transcript
+        if: steps.scope.outputs.native == 'true'
+        run: npm run vectors:native
+
+      # Replays the transcript against CryptoKit, with the module's own tests, on the oldest iOS 26
+      # or later simulator the runner has.
+      - name: Test the CryptoKit code on the iOS Simulator
+        if: steps.scope.outputs.native == 'true'
+        working-directory: packages/crypto-native/ios
+        run: |
+          simulator=$("$GITHUB_WORKSPACE/.github/scripts/ios-simulator.sh")
+          xcodebuild test -scheme CerebryteCryptoCore -destination "id=$simulator" \
+            -derivedDataPath "$RUNNER_TEMP/crypto-core" CODE_SIGNING_ALLOWED=NO
 
       - name: Prebuild
         if: steps.scope.outputs.native == 'true'

@@ -57,6 +57,19 @@ async function outcome(promise: Promise<unknown>): Promise<'resolved' | 'rejecte
   }
 }
 
+/** The first xwing.json case: fixed inputs, so the checks on them reach the provider transcript. */
+const [VECTOR] = xwing.cases;
+if (!VECTOR) throw new Error('xwing.json has no cases');
+const VECTOR_KEY = bytes(VECTOR.public_key);
+const VECTOR_SEED = bytes(VECTOR.seed);
+const VECTOR_ENCAPSULATION = bytes(VECTOR.ciphertext);
+
+/** The vector's key, from its seed, and the vector's ciphertext to it. */
+async function seeded() {
+  const { privateKey } = await provider.decapsulationKeyFromSeed(VECTOR_SEED);
+  return { privateKey, encapsulation: VECTOR_ENCAPSULATION };
+}
+
 async function pair() {
   const recipient = await provider.generateDecapsulationKey();
   const sender = await provider.setupSender(recipient.publicKey, INFO);
@@ -116,7 +129,7 @@ describe('checkEncapsulationKey', () => {
   });
 
   it('refuses a key of the wrong length or type', async () => {
-    const { publicKey } = await provider.generateDecapsulationKey();
+    const publicKey = VECTOR_KEY;
     for (const key of [
       publicKey.subarray(1),
       concatBytes(publicKey, Uint8Array.of(0)),
@@ -129,7 +142,7 @@ describe('checkEncapsulationKey', () => {
   });
 
   it('refuses an ML-KEM coefficient of q, and takes q - 1', async () => {
-    const { publicKey } = await provider.generateDecapsulationKey();
+    const publicKey = VECTOR_KEY;
     for (const index of [0, 1, 766, 767]) {
       expect(await provider.checkEncapsulationKey(withCoefficient(publicKey, index, 3329))).toBe(
         false,
@@ -148,16 +161,16 @@ describe('checkEncapsulationKey', () => {
   });
 
   it.each(Object.entries(SMALL_ORDER))('refuses an X25519 key at %s', async (_, u) => {
-    const { publicKey } = await provider.generateDecapsulationKey();
-    const key = withX25519(publicKey, u);
+    const key = withX25519(VECTOR_KEY, u);
     expect(await provider.checkEncapsulationKey(key)).toBe(false);
     await expect(provider.setupSender(key, INFO)).rejects.toThrow();
   });
 
   it('is what setupSender requires', async () => {
-    const { publicKey } = await provider.generateDecapsulationKey();
-    await expect(provider.setupSender(withCoefficient(publicKey, 0, 3329), INFO)).rejects.toThrow();
-    await expect(provider.setupSender(publicKey.subarray(1), INFO)).rejects.toThrow();
+    await expect(
+      provider.setupSender(withCoefficient(VECTOR_KEY, 0, 3329), INFO),
+    ).rejects.toThrow();
+    await expect(provider.setupSender(VECTOR_KEY.subarray(1), INFO)).rejects.toThrow();
   });
 });
 
@@ -243,22 +256,20 @@ describe('HPKE base mode in the vector provider', () => {
   });
 
   it('refuses an encapsulation of the wrong length', async () => {
-    const { recipient, sender } = await pair();
-    for (const encapsulation of [
-      sender.encapsulation.subarray(1),
-      concatBytes(sender.encapsulation, Uint8Array.of(0)),
+    const { privateKey, encapsulation } = await seeded();
+    for (const wrong of [
+      encapsulation.subarray(1),
+      concatBytes(encapsulation, Uint8Array.of(0)),
       new Uint8Array(0),
     ]) {
-      await expect(
-        provider.setupRecipient(recipient.privateKey, encapsulation, INFO),
-      ).rejects.toThrow(RangeError);
+      await expect(provider.setupRecipient(privateKey, wrong, INFO)).rejects.toThrow(RangeError);
     }
   });
 
   it.each(Object.entries(SMALL_ORDER))('refuses an X25519 share at %s', async (_, u) => {
-    const { recipient, sender } = await pair();
+    const { privateKey, encapsulation } = await seeded();
     await expect(
-      provider.setupRecipient(recipient.privateKey, withX25519(sender.encapsulation, u), INFO),
+      provider.setupRecipient(privateKey, withX25519(encapsulation, u), INFO),
     ).rejects.toThrow();
   });
 

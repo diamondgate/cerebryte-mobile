@@ -64,9 +64,11 @@ export interface CryptoProvider<SigningKey, DecapsulationKey> {
   generateDecapsulationKey(): Promise<DecapsulationKeyPair<DecapsulationKey>>;
 
   /**
-   * Erases the private key behind `key`, so nothing sets up a recipient or decapsulates with it
-   * again: those calls reject. The core releases each key once it has no further use for it, for
-   * forward secrecy. Idempotent: releasing a released key resolves.
+   * Drops the private key behind `key` and erases what the platform allows of it, so nothing sets
+   * up a recipient or decapsulates with it again: those calls reject. A platform library, such as
+   * CryptoKit, may give no way to zero its key memory, and frees it once the key is dropped. The
+   * core releases each key once it has no further use for it, for forward secrecy. Idempotent:
+   * releasing a released key resolves.
    */
   releaseDecapsulationKey(key: DecapsulationKey): Promise<void>;
 
@@ -175,8 +177,8 @@ export interface HpkeSenderContext {
   seal(additionalData: Uint8Array, plaintext: Uint8Array): Promise<Uint8Array>;
 
   /**
-   * Erases the context's keys, for forward secrecy: every later `seal` rejects. Idempotent, and in
-   * order with the context's other calls.
+   * Drops the context's keys and erases what the platform allows of them, for forward secrecy:
+   * every later `seal` rejects. Idempotent, and in order with the context's other calls.
    */
   release(): Promise<void>;
 }
@@ -199,8 +201,8 @@ export interface HpkeRecipientContext {
   open(additionalData: Uint8Array, ciphertext: Uint8Array): Promise<Uint8Array | null>;
 
   /**
-   * Erases the context's keys, for forward secrecy: every later `open` rejects. Idempotent, and in
-   * order with the context's other calls.
+   * Drops the context's keys and erases what the platform allows of them, for forward secrecy:
+   * every later `open` rejects. Idempotent, and in order with the context's other calls.
    */
   release(): Promise<void>;
 }

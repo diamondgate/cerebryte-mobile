@@ -601,10 +601,12 @@ describe('SignedObjectVerifier setup', () => {
     expect(withKey(key)).not.toThrow();
   });
 
-  // The provider's verify would resolve false for it, which must not pass as invalid_signature.
+  // The provider's verify would resolve false for it, which must not pass as invalid_signature. A
+  // vector key, so the check on it reaches the provider transcript.
   it('refuses, by throwing and recording nothing, a well-shaped key that fails checkPublicKey', async () => {
-    const k = await keys;
-    const offCurve = new Uint8Array(k.alice.publicKey);
+    const signer = vector.verifier.signers[0];
+    if (!signer) throw new Error('signed-object.json has no signers');
+    const offCurve = bytes(signer.identity_public_key);
     offCurve[offCurve.length - 1] = (offCurve[offCurve.length - 1] ?? 0) ^ 0x01;
     const { verify, store } = await setup({
       directory: { signers: [['alice', { identityPublicKey: offCurve, active: true }]] },
