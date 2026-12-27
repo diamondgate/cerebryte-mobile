@@ -8,7 +8,7 @@ npm workspaces:
 
 - `packages/core`: pure TypeScript shared by both platforms. It imports nothing from React Native or Expo, and no package at all: its cryptography is all behind an injected `CryptoProvider`. It holds the signed-object, sealed-box and session protocols, and the session client, which opens a session with the coordinator, carries one request at a time and never sends one again on its own. It reaches the coordinator through a `SessionCarrier`: `createDirectHttpCarrier`, over an injected fetch, goes straight to it on the LAN or a VPN. The app supplies the roster through the `SessionRoster` port.
 - `packages/core/test`: test-only helpers, among them a crypto provider over Node's WebCrypto, the session's responder side, and an in-memory coordinator built on it. The core never imports them and does not export them.
-- `packages/crypto-native`: the app's native `CryptoProvider`, an Expo module for iOS and Android over the platform's own cryptography, and the session client's monotonic clock. So far it implements the hashes and random bytes natively; see [its README](packages/crypto-native/README.md).
+- `packages/crypto-native`: the app's native `CryptoProvider`, an Expo module for iOS and Android over the platform's own cryptography, and the session client's monotonic clock. It implements the hashes and random bytes natively on both platforms, and verification, X-Wing, HPKE and AES-GCM on iOS; see [its README](packages/crypto-native/README.md).
 - `apps/mobile`: the Expo (React Native) app for iOS and Android. So far it has one placeholder screen.
 - `spec/engine`: protocol test vectors vendored from the engine at a pinned commit; see [spec/engine/README.md](spec/engine/README.md).
 
@@ -20,14 +20,15 @@ Needs Node.js 24.8 or later: the core's tests sign with ML-DSA-65 contexts throu
 npm ci
 ```
 
-| Command                     | What it does                                |
-| --------------------------- | ------------------------------------------- |
-| `npm run typecheck`         | Type-checks every workspace                 |
-| `npm run lint`              | Runs ESLint                                 |
-| `npm run format:check`      | Checks formatting with Prettier             |
-| `npm run format`            | Rewrites files with Prettier                |
-| `npm test`                  | Runs the unit tests with Vitest             |
-| `npm run check:engine-spec` | Checks spec/engine against its pin, offline |
+| Command                     | What it does                                           |
+| --------------------------- | ------------------------------------------------------ |
+| `npm run typecheck`         | Type-checks every workspace                            |
+| `npm run lint`              | Runs ESLint                                            |
+| `npm run format:check`      | Checks formatting with Prettier                        |
+| `npm run format`            | Rewrites files with Prettier                           |
+| `npm test`                  | Runs the unit tests with Vitest                        |
+| `npm run check:engine-spec` | Checks spec/engine against its pin, offline            |
+| `npm run vectors:native`    | Writes the provider transcript the native tests replay |
 
 In `apps/mobile`, `npm start` starts the Expo development server and `npm run export` bundles the app for iOS and Android without any credentials.
 
