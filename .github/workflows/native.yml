@@ -1,8 +1,9 @@
 name: native
 
-# Check-only: tests the native module's CryptoKit code on an iOS Simulator, checks a device build of
-# it has no software signer, and builds the app with the module for the iOS Simulator and for
-# Android, with no secrets, no signing and no uploads.
+# Check-only: tests the native module's CryptoKit code on an iOS Simulator, with its Keychain tests
+# in a host app signed to run locally, checks a device build of it has no software signer, bundles
+# the JavaScript, and builds the app with the module for the iOS Simulator and for Android. No
+# secrets, no signing identity and no uploads.
 on:
   pull_request:
   push:
@@ -67,14 +68,41 @@ jobs:
         if: steps.scope.outputs.native == 'true'
         working-directory: packages/crypto-native/ios
         run: |
+          set -o pipefail
           simulator=$("$GITHUB_WORKSPACE/.github/scripts/ios-simulator.sh")
           xcodebuild test -scheme CerebryteCryptoCore -destination "id=$simulator" \
-            -derivedDataPath "$RUNNER_TEMP/crypto-core" CODE_SIGNING_ALLOWED=NO
+            -derivedDataPath "$RUNNER_TEMP/crypto-core" CODE_SIGNING_ALLOWED=NO \
+            | tee "$RUNNER_TEMP/crypto-core.log"
+          # The Secure Enclave signer's tests run only where the runtime emulates a Secure Enclave.
+          suite="CerebryteCryptoCoreTests.SecureEnclaveSignersTests"
+          ran=$(grep -cE "^Test Case '-\[$suite [^]]+\]' passed" "$RUNNER_TEMP/crypto-core.log" || true)
+          skipped=$(grep -cE "^Test Case '-\[$suite [^]]+\]' skipped" "$RUNNER_TEMP/crypto-core.log" || true)
+          echo "::notice title=Secure Enclave signer tests::$ran ran, $skipped skipped on this simulator"
+
+      # The SwiftPM test host on a simulator has no Keychain entitlement, so the Keychain tests run
+      # in an empty host app signed to run locally: no signing identity, no team, no secrets.
+      - name: Test the Keychain in a host app on the iOS Simulator
+        if: steps.scope.outputs.native == 'true'
+        working-directory: packages/crypto-native/ios/KeychainHost
+        run: |
+          set -o pipefail
+          simulator=$("$GITHUB_WORKSPACE/.github/scripts/ios-simulator.sh")
+          xcodebuild test -project KeychainHost.xcodeproj -scheme KeychainHost \
+            -destination "id=$simulator" -derivedDataPath "$RUNNER_TEMP/keychain-host" \
+            -only-testing:KeychainHostTests/KeychainTests | tee "$RUNNER_TEMP/keychain-host.log"
+          # A renamed suite would leave -only-testing nothing to run, and pass.
+          grep -q "^Test Suite 'KeychainTests' passed" "$RUNNER_TEMP/keychain-host.log"
 
       - name: Check a device build has no software signer
         if: steps.scope.outputs.native == 'true'
         working-directory: packages/crypto-native/ios
         run: '"$GITHUB_WORKSPACE/.github/scripts/ios-device-signer.sh" "$RUNNER_TEMP/crypto-core-device"'
+
+      # The Debug build below does not bundle the JavaScript; this does, as a release build would.
+      - name: Bundle the JavaScript for iOS
+        if: steps.scope.outputs.native == 'true'
+        working-directory: apps/mobile
+        run: '"$GITHUB_WORKSPACE/.github/scripts/ios-bundle.sh" "$RUNNER_TEMP/bundle"'
 
       - name: Prebuild
         if: steps.scope.outputs.native == 'true'
