@@ -34,11 +34,12 @@ class TranscriptTest {
     private val FLOORS =
       mapOf(
         "verify true" to 64, "verify false" to 60, "checkPublicKey false" to 11,
-        "checkEncapsulationKey false" to 19, "aesGcmOpen rejects" to 4,
-        "decapsulationKeyFromSeed rejects" to 4, "setupRecipient rejects" to 12, "open null" to 10,
+        "checkEncapsulationKey false" to 21, "checkEncapsulationKey true" to 16,
+        "aesGcmOpen rejects" to 4, "decapsulate bytes" to 10,
+        "decapsulationKeyFromSeed rejects" to 4, "setupRecipient rejects" to 14, "open null" to 10,
         "open bytes" to 62,
       )
-    private const val ENTRY_FLOOR = 454
+    private const val ENTRY_FLOOR = 467
   }
 
   /** Comparisons made, by "method outcome", the outcome being what the entry recorded. */
