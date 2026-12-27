@@ -443,15 +443,15 @@ describe('session vectors, finish side', () => {
 describe('session vectors, coverage', () => {
   it('ran every case of the file, and used every object it holds', () => {
     expect(helloCases).toHaveLength(13);
-    expect(acceptCases).toHaveLength(24);
+    expect(acceptCases).toHaveLength(35);
     expect(finishCases).toHaveLength(14);
-    expect(requestCases).toHaveLength(15);
-    expect(responseCases).toHaveLength(5);
-    expect(cases).toHaveLength(71);
+    expect(requestCases).toHaveLength(17);
+    expect(responseCases).toHaveLength(12);
+    expect(cases).toHaveLength(91);
     expect(ranCases).toEqual(new Set(cases.map((c) => c.name)));
-    expect(ranCases.size).toBe(71);
+    expect(ranCases.size).toBe(91);
     expect(usedObjects).toEqual(new Set(Object.keys(objects)));
-    expect(usedObjects.size).toBe(68);
+    expect(usedObjects.size).toBe(87);
   });
 
   it('reached every outcome of an open session', () => {
