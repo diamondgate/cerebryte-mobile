@@ -1,17 +1,24 @@
 # libcerebryte_crypto.so: the JNI shim over BoringSSL's libcrypto, linked in statically. BoringSSL
 # comes from the release tarball boringssl.json pins, which FetchContent downloads and refuses
-# unless its sha256 matches. Only libcrypto is built, and the library exports only its JNI
-# functions.
+# unless its sha256 matches. The library exports only its JNI functions.
 cmake_minimum_required(VERSION 3.31)
 project(cerebryte_crypto LANGUAGES C CXX)
 
+# A change to the pin reconfigures the build, so the next build downloads and checks the release
+# it names rather than keeping the one already fetched.
+set_property(
+  DIRECTORY
+  APPEND
+  PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/boringssl.json"
+)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/boringssl.json" BORINGSSL_PIN)
 string(JSON BORINGSSL_URL GET "${BORINGSSL_PIN}" url)
 string(JSON BORINGSSL_SHA256 GET "${BORINGSSL_PIN}" sha256)
 
 include(FetchContent)
-# BoringSSL's tests need Go and are not wanted here. EXCLUDE_FROM_ALL builds only the targets the
-# shim links: libcrypto, not libssl, the bssl tool or the rest.
+# BoringSSL's tests need Go and are not wanted here. EXCLUDE_FROM_ALL keeps BoringSSL's targets out
+# of CMake's default build, but the Android Gradle plugin builds targets by name: build.gradle names
+# cerebryte_crypto alone, so only it and the libcrypto it links are built, not libssl or bssl.
 set(BUILD_TESTING OFF)
 FetchContent_Declare(
   boringssl

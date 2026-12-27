@@ -24,6 +24,12 @@ android {
     ndk {
       abiFilters(*architectures)
     }
+    // The plugin would otherwise build every CMake target, BoringSSL's libssl and bssl included.
+    externalNativeBuild {
+      cmake {
+        targets "cerebryte_crypto"
+      }
+    }
   }
   // The Android SDK's CMake 3.31; the build downloads BoringSSL from the release boringssl.json
   // pins.
