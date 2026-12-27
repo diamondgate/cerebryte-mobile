@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import vector from '../../../../spec/engine/session.json' with { type: 'json' };
-import { concatBytes, equalBytes, fromBase64Strict, fromHex, toHex } from '../bytes';
-import type { HpkeSenderContext } from '../crypto/provider';
+import { concatBytes, equalBytes, fromBase64Strict, fromHex, Reader, toHex } from '../bytes';
+import type { HpkeRecipientContext, HpkeSenderContext } from '../crypto/provider';
 import { contentHash, parseSignedObject } from '../protocol/signed-object';
 import {
   type CompositeKey,
@@ -15,7 +15,7 @@ import { PendingSession, SessionResponder } from '../../test/session-responder';
 import { vectorRoster } from '../../test/session-roster.fixture';
 import { vectorProvider } from '../../test/vector-provider';
 import { InitiatorSession, ResponderSession, SessionFrameError } from './channel';
-import { openFrame, parseFrame } from './frame';
+import { FrameRejection, openFrame, parseFrame } from './frame';
 import {
   ACCEPT_BODY,
   FINISH_BODY,
@@ -92,6 +92,10 @@ interface Step {
   response?: VectorResponse;
   /** On an accepted accept: the maximum age it states, absent when it states none. */
   max_age_seconds?: number;
+  /** What a requests or responses step's frame seals, read only through frameMembers(). */
+  plaintext_sha256?: unknown;
+  opens_as?: unknown;
+  ciphertext_sha256?: unknown;
 }
 /** The optional members, read only through optional(), as each is JSON of no known type. */
 interface Case {
@@ -298,6 +302,413 @@ describe('session vectors, responses side', () => {
       }
     }
     ranCases.add(name);
+  });
+});
+
+/** A frame's type by its name, which its header's byte 2 holds (the engine's session.md, "Frames"). */
+const FRAME_TYPE_BYTES: ReadonlyMap<string, number> = new Map([
+  ['finish', 1],
+  ['request', 2],
+  ['response', 3],
+  ['close', 4],
+]);
+const FRAME_MEMBERS = ['plaintext_sha256', 'opens_as', 'ciphertext_sha256'] as const;
+type FrameMember = (typeof FRAME_MEMBERS)[number];
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+/** What a step of a requests or responses case pins of its frame. */
+interface FrameMembers {
+  /** The SHA-256 of the padded plaintext the frame opens to, as given or as `opensAs`. */
+  readonly plaintext_sha256: string | undefined;
+  /** The one other type the frame opens as with it in its header, when it does not open as given. */
+  readonly opens_as: string | undefined;
+  /** The SHA-256 of the frame's ciphertext, when that is fixed rather than sealed. */
+  readonly ciphertext_sha256: string | undefined;
+}
+
+/**
+ * A step's frame members as the engine reads them: each a string or absent, null being absent, and
+ * only on a step of a requests or responses case. A digest other than 64 lowercase hex digits, or
+ * an opens_as that names no frame type, is refused too: the engine's second decoder compares each
+ * with what it computes, which none of those could equal.
+ */
+function frameMembers(vectorCase: Case, step: Step): FrameMembers {
+  const what = `${vectorCase.name} ${step.object}`;
+  const read = (member: FrameMember) => {
+    const value = step[member];
+    if (value === undefined || value === null) return undefined;
+    if (typeof value !== 'string') throw new Error(`${what}: ${member} is no string`);
+    return value;
+  };
+  const members = {
+    plaintext_sha256: read('plaintext_sha256'),
+    opens_as: read('opens_as'),
+    ciphertext_sha256: read('ciphertext_sha256'),
+  };
+  const held = FRAME_MEMBERS.filter((member) => members[member] !== undefined);
+  if (held.length > 0 && vectorCase.side !== 'requests' && vectorCase.side !== 'responses') {
+    throw new Error(`${what}: a ${vectorCase.side} step holds ${held.join(', ')}`);
+  }
+  for (const member of ['plaintext_sha256', 'ciphertext_sha256'] as const) {
+    const digest = members[member];
+    if (digest !== undefined && !SHA256_HEX.test(digest)) {
+      throw new Error(`${what}: ${member} is no SHA-256 in hex`);
+    }
+  }
+  if (members.opens_as !== undefined && !FRAME_TYPE_BYTES.has(members.opens_as)) {
+    throw new Error(`${what}: opens_as names no frame type`);
+  }
+  return members;
+}
+
+/**
+ * A frame as the engine's second decoder reads it, or null: version 1, then the type, session id
+ * and counter, an encapsulation on a type-1 frame, the ciphertext, and nothing after. Nothing else
+ * is checked, so a frame the session refuses unopened, such as one of no whole buckets, is read.
+ */
+interface RawFrame {
+  readonly header: Uint8Array;
+  readonly type: number;
+  readonly sessionId: Uint8Array;
+  readonly counter: number;
+  readonly ciphertext: Uint8Array;
+}
+function rawFrame(data: Uint8Array): RawFrame | null {
+  const reader = new Reader(data, () => new FrameRejection('malformed_frame'));
+  try {
+    if (reader.u16() !== 1) return null;
+    const type = reader.u8();
+    const sessionId = reader.bytes(16);
+    const counter = reader.u32();
+    const header = new Uint8Array(data.subarray(0, reader.offset));
+    if (type === 1) reader.long();
+    const ciphertext = reader.long();
+    return reader.atEnd ? { header, type, sessionId, counter, ciphertext } : null;
+  } catch (error) {
+    if (error instanceof FrameRejection) return null;
+    throw error;
+  }
+}
+
+/**
+ * One direction of the handshake's session, as the engine's second decoder opens it: its context,
+ * set up afresh on each call, and its frames in order from counter 0, which move it on. i2r opens
+ * the finish, then the requests case's frames; r2i the responses case's. Only the counters of the
+ * base case's frames have a context, as in the engine.
+ */
+interface Direction {
+  readonly setUp: () => Promise<HpkeRecipientContext>;
+  readonly frames: readonly RawFrame[];
+  readonly counters: ReadonlySet<number>;
+}
+
+/** The frames of the base case `name`, each checked for the session and its counter from `first`. */
+function baseFrames(name: string, first: number): RawFrame[] {
+  const base = cases.find((c) => c.name === name);
+  if (!base) throw new Error(`no case ${name}`);
+  return base.steps.map((step, index) => {
+    const frame = rawFrame(object(step.object));
+    if (!frame || !equalBytes(frame.sessionId, SESSION) || frame.counter !== first + index) {
+      throw new Error(`${name} ${step.object}: header`);
+    }
+    return frame;
+  });
+}
+
+async function i2rDirection(): Promise<Direction> {
+  const finish = parseFrame(object(handshake.finish));
+  if (!finish.encapsulation) throw new Error('the finish has no encapsulation');
+  const { encapsulation } = finish;
+  const { privateKey } = await vectorProvider.decapsulationKeyFromSeed(bytes(vector.kr_seed));
+  const requests = baseFrames('requests', 1);
+  const finishFrame = rawFrame(object(handshake.finish));
+  if (!finishFrame) throw new Error('the finish does not read');
+  return {
+    setUp: () =>
+      vectorProvider.setupRecipient(privateKey, encapsulation, fromHex(handshake.i2r_info)),
+    frames: [finishFrame, ...requests],
+    counters: new Set(requests.map((frame) => frame.counter)),
+  };
+}
+
+async function r2iDirection(): Promise<Direction> {
+  const accept = parseSignedObject(object(handshake.accept));
+  const body: { encapsulation: string } = JSON.parse(String.fromCharCode(...accept.body));
+  const encapsulation = fromBase64Strict(body.encapsulation);
+  if (!encapsulation) throw new Error('the accept has no encapsulation');
+  const { privateKey } = await vectorProvider.decapsulationKeyFromSeed(bytes(vector.ki_seed));
+  const responses = baseFrames('responses', 0);
+  return {
+    setUp: () =>
+      vectorProvider.setupRecipient(privateKey, encapsulation, fromHex(handshake.r2i_info)),
+    frames: responses,
+    counters: new Set(responses.map((frame) => frame.counter)),
+  };
+}
+
+/**
+ * The plaintext, padding included, of `frame` opened with `type` in its header's byte 2, in its
+ * direction's context as it is before the frame's counter; null when it does not open there, or
+ * the frame is of another session or a counter with no context.
+ */
+async function openedAs(direction: Direction, frame: RawFrame, type: number) {
+  if (!equalBytes(frame.sessionId, SESSION) || !direction.counters.has(frame.counter)) return null;
+  const context = await direction.setUp();
+  try {
+    for (const earlier of direction.frames.slice(0, frame.counter)) {
+      if (!(await context.open(earlier.header, earlier.ciphertext))) {
+        throw new Error(`frame ${frame.counter}: an earlier frame does not open`);
+      }
+    }
+    const header = new Uint8Array(frame.header);
+    header[2] = type;
+    return await context.open(header, frame.ciphertext);
+  } finally {
+    await context.release();
+  }
+}
+
+/** What a frame gives the engine's second decoder in a direction: the members its step must hold. */
+interface Sealed {
+  readonly plaintext_sha256: string | undefined;
+  readonly opens_as: string | undefined;
+}
+
+/** Each direction, by whether the initiator sent it, and what each frame gives there, by name. */
+const directions = new Map<boolean, Promise<Direction>>();
+const sealedFrames = new Map<string, Promise<Sealed>>();
+
+/**
+ * The frame `name` opened in the direction the initiator sends or not, as given or else with each
+ * other type in its header: its plaintext's digest and, when exactly one other type opens it, that
+ * type. A frame that opens neither way, or under two other types, gives neither.
+ */
+async function sealedIn(byInitiator: boolean, name: string): Promise<Sealed> {
+  const pending = directions.get(byInitiator) ?? (byInitiator ? i2rDirection() : r2iDirection());
+  directions.set(byInitiator, pending);
+  const direction = await pending;
+  const frame = rawFrame(object(name));
+  if (!frame) return { plaintext_sha256: undefined, opens_as: undefined };
+  let opens_as: string | undefined;
+  let plaintext = await openedAs(direction, frame, frame.type);
+  if (!plaintext) {
+    const retyped: [string, Uint8Array][] = [];
+    for (const [type, byte] of FRAME_TYPE_BYTES) {
+      if (byte === frame.type) continue;
+      const opened = await openedAs(direction, frame, byte);
+      if (opened) retyped.push([type, opened]);
+    }
+    const [only] = retyped;
+    if (only && retyped.length === 1) [opens_as, plaintext] = only;
+  }
+  return {
+    plaintext_sha256: plaintext ? toHex(await vectorProvider.sha256(plaintext)) : undefined,
+    opens_as,
+  };
+}
+
+/**
+ * Checks each step's frame members as the engine's second decoder does, refusing any the reader
+ * refuses: a step of a requests or responses case must hold the plaintext digest and opens_as its
+ * frame gives in that side's context, none when it gives none, and a pinned ciphertext digest must
+ * be the frame's. What fails, as "case object: member".
+ */
+async function frameMismatches(vectorCases: readonly Case[]): Promise<string[]> {
+  const found: string[] = [];
+  for (const vectorCase of vectorCases) {
+    const { side } = vectorCase;
+    for (const step of vectorCase.steps) {
+      const members = frameMembers(vectorCase, step);
+      if (side !== 'requests' && side !== 'responses') continue;
+      const key = `${side} ${step.object}`;
+      const pending = sealedFrames.get(key) ?? sealedIn(side === 'requests', step.object);
+      sealedFrames.set(key, pending);
+      const sealed = await pending;
+      const what = `${vectorCase.name} ${step.object}`;
+      if (sealed.opens_as !== members.opens_as) found.push(`${what}: opens_as`);
+      if (sealed.plaintext_sha256 !== members.plaintext_sha256) {
+        found.push(`${what}: plaintext_sha256`);
+      }
+      if (members.ciphertext_sha256 === undefined) continue;
+      const frame = rawFrame(object(step.object));
+      const digest = frame && toHex(await vectorProvider.sha256(frame.ciphertext));
+      if (digest !== members.ciphertext_sha256) found.push(`${what}: ciphertext_sha256`);
+    }
+  }
+  return found;
+}
+
+describe('session vectors, what each frame seals', () => {
+  it("opens each requests and responses frame as its step pins it, as the engine's second decoder", async () => {
+    expect(await frameMismatches(cases)).toEqual([]);
+    const held = (member: FrameMember) =>
+      cases
+        .flatMap((c) => c.steps.map((step) => frameMembers(c, step)[member]))
+        .filter((value) => value !== undefined).length;
+    expect(held('plaintext_sha256')).toBe(53);
+    expect(held('opens_as')).toBe(1);
+    expect(held('ciphertext_sha256')).toBe(1);
+  });
+
+  /** `digest` with its last hex digit changed. */
+  const otherLastDigit = (digest: unknown) =>
+    String(digest).replace(/.$/, (last) => (last === '0' ? '1' : '0'));
+
+  /** The file's cases with `change` made to a copy of the first step of the case `name`. */
+  function changed(name: string, change: (step: Step) => void): Case[] {
+    const copy: Case[] = JSON.parse(JSON.stringify(cases));
+    const step = copy.find((c) => c.name === name)?.steps[0];
+    if (!step) throw new Error(`no case ${name}`);
+    change(step);
+    return copy;
+  }
+
+  it.each([
+    [
+      'a plaintext digest changed',
+      'requests',
+      (step: Step) => {
+        step.plaintext_sha256 = otherLastDigit(step.plaintext_sha256);
+      },
+      ['requests request-1: plaintext_sha256'],
+    ],
+    [
+      'a plaintext digest dropped',
+      'response-padding-not-zero',
+      (step: Step) => {
+        delete step.plaintext_sha256;
+      },
+      ['response-padding-not-zero response-padding-not-zero: plaintext_sha256'],
+    ],
+    [
+      'a plaintext digest on a frame that does not open',
+      'request-flipped',
+      (step: Step) => {
+        step.plaintext_sha256 = '00'.repeat(32);
+      },
+      ['request-flipped request-flipped: plaintext_sha256'],
+    ],
+    [
+      'opens_as changed',
+      'request-retyped-as-close',
+      (step: Step) => {
+        step.opens_as = 'response';
+      },
+      ['request-retyped-as-close request-retyped-as-close: opens_as'],
+    ],
+    [
+      'opens_as dropped',
+      'request-retyped-as-close',
+      (step: Step) => {
+        step.opens_as = null;
+      },
+      ['request-retyped-as-close request-retyped-as-close: opens_as'],
+    ],
+    [
+      "opens_as naming the frame's own type",
+      'request-retyped-as-close',
+      (step: Step) => {
+        step.opens_as = 'close';
+      },
+      ['request-retyped-as-close request-retyped-as-close: opens_as'],
+    ],
+    [
+      'a ciphertext digest changed',
+      'close-forged',
+      (step: Step) => {
+        step.ciphertext_sha256 = otherLastDigit(step.ciphertext_sha256);
+      },
+      ['close-forged close-forged: ciphertext_sha256'],
+    ],
+    [
+      "response-status-99 given response-status-600's frame",
+      'response-status-99',
+      (step: Step) => {
+        step.object = 'response-status-600';
+      },
+      ['response-status-99 response-status-600: plaintext_sha256'],
+    ],
+    [
+      "request-truncated given request-not-whole-buckets's frame",
+      'request-truncated',
+      (step: Step) => {
+        step.object = 'request-not-whole-buckets';
+      },
+      ['request-truncated request-not-whole-buckets: plaintext_sha256'],
+    ],
+    [
+      "close-forged given request-retyped-as-close's frame",
+      'close-forged',
+      (step: Step) => {
+        step.object = 'request-retyped-as-close';
+      },
+      [
+        'close-forged request-retyped-as-close: opens_as',
+        'close-forged request-retyped-as-close: plaintext_sha256',
+        'close-forged request-retyped-as-close: ciphertext_sha256',
+      ],
+    ],
+    [
+      "request-retyped-as-close given close-forged's frame",
+      'request-retyped-as-close',
+      (step: Step) => {
+        step.object = 'close-forged';
+      },
+      [
+        'request-retyped-as-close close-forged: opens_as',
+        'request-retyped-as-close close-forged: plaintext_sha256',
+      ],
+    ],
+  ] as const)('fails a step with %s', async (_, name, change, mismatches) => {
+    expect(await frameMismatches(changed(name, change))).toEqual(mismatches);
+  });
+
+  it("refuses frame members as the engine's reader does", () => {
+    const step = (members: Record<string, unknown>): Step => ({
+      object: 'request-1',
+      expect: 'opened',
+      ...members,
+    });
+    const on = (side: string, members: Record<string, unknown>) => () =>
+      frameMembers({ name: 'a', side, steps: [] }, step(members));
+    const digest = 'ab'.repeat(32);
+    for (const side of ['hello', 'accept', 'finish']) {
+      expect(on(side, {})()).toEqual({
+        plaintext_sha256: undefined,
+        opens_as: undefined,
+        ciphertext_sha256: undefined,
+      });
+      expect(on(side, { plaintext_sha256: digest })).toThrow(`holds plaintext_sha256`);
+      expect(on(side, { opens_as: 'request' })).toThrow(`holds opens_as`);
+      expect(on(side, { ciphertext_sha256: digest })).toThrow(`holds ciphertext_sha256`);
+    }
+    for (const member of FRAME_MEMBERS) {
+      for (const value of [1, true, [digest], { value: digest }]) {
+        expect(on('requests', { [member]: value })).toThrow(`${member} is no string`);
+      }
+      expect(on('responses', { [member]: null })()[member]).toBeUndefined();
+    }
+    for (const member of ['plaintext_sha256', 'ciphertext_sha256']) {
+      for (const value of [
+        '',
+        digest.slice(1),
+        `${digest}0`,
+        digest.toUpperCase(),
+        `${digest.slice(2)}zz`,
+      ]) {
+        expect(on('requests', { [member]: value })).toThrow(`${member} is no SHA-256 in hex`);
+      }
+    }
+    for (const value of ['', 'Request', 'hello', 'toString', '__proto__', '2']) {
+      expect(on('requests', { opens_as: value })).toThrow('opens_as names no frame type');
+    }
+    expect(
+      on('responses', {
+        plaintext_sha256: digest,
+        opens_as: 'finish',
+        ciphertext_sha256: digest,
+      })(),
+    ).toEqual({ plaintext_sha256: digest, opens_as: 'finish', ciphertext_sha256: digest });
   });
 });
 
