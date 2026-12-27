@@ -2,9 +2,10 @@
 // and out of Java arrays and calls BoringSSL, and holds no cryptography of its own. The Kotlin
 // side checks every length the contract sets; the shim checks them again, so a wrong length
 // fails rather than reading or writing out of bounds. It refuses with null, false or 0, and the
-// Kotlin side names the call that was refused. Secrets live only in memory BoringSSL allocates,
-// which the shim or BoringSSL cleanses before it is freed, or on the stack, cleansed before
-// return.
+// Kotlin side names the call that was refused. The secrets the shim holds live only in memory
+// BoringSSL allocates, which the shim or BoringSSL cleanses before it is freed, or in the shim's
+// own stack frames, which the shim cleanses before it returns. What BoringSSL keeps in its own
+// frames during a call is BoringSSL's to cleanse.
 #include <jni.h>
 
 #include <openssl/aead.h>
