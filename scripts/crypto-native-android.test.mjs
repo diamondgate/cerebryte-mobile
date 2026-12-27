@@ -61,17 +61,11 @@ for (let index = 0; index < classParts.length; index += 2) {
   classes[classParts[index]] = defined(classParts[index + 1]);
 }
 
-/** What Android cannot do yet. */
-const SIGNING = ['deleteSigningKey', 'generateSigningKey', 'loadSigningKey'];
-
 const sorted = (object) => Object.keys(object).sort();
 
 describe('the Android module', () => {
-  it('defines every function of CryptoNativeModule but signing, and no other', () => {
-    const functions = declared('CryptoNativeModule');
-    expect(sorted(functions)).toEqual(expect.arrayContaining(SIGNING));
-    for (const name of SIGNING) delete functions[name];
-    expect(sorted(defined(moduleBody))).toEqual(sorted(functions));
+  it('defines every function of CryptoNativeModule, and no other', () => {
+    expect(sorted(defined(moduleBody))).toEqual(sorted(declared('CryptoNativeModule')));
   });
 
   it('takes each function’s arguments in the adapter’s order, as the types it gives', () => {
@@ -89,6 +83,7 @@ describe('the Android module', () => {
   });
 
   it.each([
+    ['SigningKeyObject', 'NativeSigningKey'],
     ['DecapsulationKeyObject', 'NativeDecapsulationKey'],
     ['HpkeSenderObject', 'NativeHpkeSender'],
     ['HpkeRecipientObject', 'NativeHpkeRecipient'],
@@ -110,6 +105,7 @@ describe('the Android module', () => {
       'DecapsulationKeyObject',
       'HpkeRecipientObject',
       'HpkeSenderObject',
+      'SigningKeyObject',
     ]);
   });
 });
