@@ -168,6 +168,17 @@ jobs:
           echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
           "$JAVA_HOME_17_X64/bin/java" -version
 
+      # The module's native build names the Android SDK's CMake package by exact version, which the
+      # Android Gradle plugin does not install itself: the version comes from the module's
+      # build.gradle, so the two cannot drift.
+      - name: Install the module's CMake
+        if: steps.scope.outputs.native == 'true'
+        run: |
+          version=$(sed -n 's/^ *version "\([0-9.]*\)"$/\1/p' packages/crypto-native/android/build.gradle)
+          test -n "$version"
+          .github/scripts/network-retry.sh \
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "cmake;$version"
+
       # What the core's tests ask of the test providers with fixed inputs, and what each gave, as an
       # asset of the module's instrumentation tests.
       - name: Record the provider transcript
