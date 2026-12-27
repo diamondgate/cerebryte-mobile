@@ -123,7 +123,7 @@ export class SessionInitiator<SigningKey, DecapsulationKey> {
     this.responder = options.responder;
     this.service = serviceOf(options);
     this.#start = start;
-    this.#options = options;
+    this.#options = { ...options, responder: this.responder, service: this.service };
     this.#hello = hello;
     this.#helloObject = parseSignedObject(hello);
     this.#helloHash = helloHash;
@@ -149,6 +149,9 @@ export class SessionInitiator<SigningKey, DecapsulationKey> {
   static async create<SigningKey, DecapsulationKey>(
     options: SessionInitiatorOptions<SigningKey, DecapsulationKey>,
   ): Promise<SessionInitiator<SigningKey, DecapsulationKey>> {
+    // A copy, so that a caller changing its options object later cannot address the finish to
+    // another audience than the hello's.
+    options = { ...options };
     checkOptions(options);
     if (serviceOf(options) !== 'coordinator' && options.responder === HANDSHAKE_AUDIENCE) {
       throw new SessionRejection('responder_not_serving');

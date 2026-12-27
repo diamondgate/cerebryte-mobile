@@ -522,6 +522,18 @@ describe('the service a session is opened with', () => {
     });
   });
 
+  it("keeps the hello's audience for the finish when the caller's options change", async () => {
+    const opts = { ...options(), responder: 'gateway-1', service: 'model' as const };
+    const initiator = await SessionInitiator.create(opts);
+    // A caller that reuses its options object for another session cannot move this one.
+    Object.assign(opts, { service: 'coordinator', responder: 'coordinator-1' });
+    const pending = await responderFor('gateway-1', fleet.document, 'model').accept(
+      initiator.hello,
+    );
+    const { finish } = await initiator.accept(pending.accept);
+    await pending.finish(finish);
+  });
+
   it('is the coordinator unless named', async () => {
     const initiator = await SessionInitiator.create(options());
     expect(initiator.service).toBe('coordinator');
