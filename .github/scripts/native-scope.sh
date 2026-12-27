@@ -2,12 +2,12 @@
 # Decides whether a native build job has anything to check, and writes native=true or false to
 # $GITHUB_OUTPUT. Every push to main builds. A pull request builds when it changes a file, other
 # than Markdown, that the native builds read: the app, the native module, the npm manifests and
-# lockfile, the Node version, the native workflow or the CI scripts. With the argument ios it also
-# counts what the provider transcript the ios job replays is made from: the core and its tests,
+# lockfile, the Node version, the native workflow or the CI scripts. With the argument transcript
+# it also counts what the provider transcript a job replays is made from: the core and its tests,
 # the engine's vectors, the scripts that record it, and the Vitest and base TypeScript configs.
 # It fails safe: an empty diff, a path git still quotes and a path holding a newline all build,
 # and a git error fails the step instead of skipping the build.
-# Usage: native-scope.sh [ios]
+# Usage: native-scope.sh [transcript]
 set -euo pipefail
 
 if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
@@ -25,7 +25,7 @@ changed=$(tr '\0' '\n' < "$list")
 # A newline inside a path cannot be told from the separators once they are newlines.
 newlines=$(tr -cd '\n' < "$list" | wc -c)
 transcript=''
-if [ "${1:-}" = "ios" ]; then
+if [ "${1:-}" = "transcript" ]; then
   transcript='packages/core/|spec/engine/|scripts/native-vectors\.mjs$|scripts/provider-transcript[^/]*\.mjs$|vitest\.config\.mjs$|tsconfig\.base\.json$|'
 fi
 inputs="^(apps/mobile/|packages/crypto-native/|${transcript}package\\.json$|package-lock\\.json$|\\.nvmrc$|\\.github/workflows/native\\.yml$|\\.github/scripts/|\")"
