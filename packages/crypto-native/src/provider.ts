@@ -1,8 +1,8 @@
-// The app's CryptoProvider over the platform's native cryptography: CryptoKit on iOS, the Java
-// platform providers on Android. The adapter checks every argument against the contract's bounds
-// before the native call and every answer after it. A method the native module does not have yet
-// fails closed: it rejects as unsupported, or resolves false where the contract says it never
-// rejects. Android so far has only the hashes and random bytes.
+// The app's CryptoProvider over the platform's native cryptography: CryptoKit on iOS, BoringSSL and
+// the Java platform providers on Android. The adapter checks every argument against the contract's
+// bounds before the native call and every answer after it. A method the native module does not
+// have yet fails closed: it rejects as unsupported, or resolves false where the contract says it
+// never rejects. Android cannot sign yet.
 // This file imports nothing from Expo, so it is tested against a fake native module.
 import { copyBytes, MAX_RANDOM_BYTES } from '@cerebryte-mobile/core';
 import type {
@@ -307,7 +307,7 @@ class RecipientContext implements HpkeRecipientContext {
 
 /**
  * The platform's CryptoProvider, and the module's own signing key calls, which the core does not
- * make. Where the native module cannot sign, as on Android so far, each of those rejects as
+ * make. Where the native module cannot sign, as on Android so far, each signing call rejects as
  * unsupported.
  */
 export interface NativeCryptoProvider extends CryptoProvider<
