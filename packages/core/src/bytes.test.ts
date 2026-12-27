@@ -202,6 +202,15 @@ describe('base64', () => {
     expect(fromBase64Strict(text)).toBeNull();
   });
 
+  // The engine's signed-object.md, "Base64": the byte 1 is AQ==, and 0xfb 0xff is +/8=.
+  it('takes only the spellings signed-object.md names as canonical', () => {
+    expect(fromBase64Strict('AQ==')).toEqual(Uint8Array.of(1));
+    expect(fromBase64Strict('+/8=')).toEqual(Uint8Array.of(0xfb, 0xff));
+    for (const text of ['AR==', 'AQ', 'AQ===', 'AQ==\n', 'AQ\n==', 'AQ==\r\n', '-_8=', '+_8=']) {
+      expect(fromBase64Strict(text)).toBeNull();
+    }
+  });
+
   it.each([null, undefined, 1, ascii('Zg==')])('refuses %j, which is not a string', (value) => {
     expect(fromBase64Strict(value)).toBeNull();
   });

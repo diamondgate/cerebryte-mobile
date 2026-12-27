@@ -115,7 +115,7 @@ describe('handshake bodies', () => {
   it('refuse base64 that is not canonical in an accept member as malformed_body', () => {
     const encapsulation = toBase64(new Uint8Array(1120));
     // "QR==" has nonzero bits past its byte, which a lenient decoder would drop: it is "QQ==".
-    for (const spelling of ['QR==', 'QQ', 'QQ=', 'Q Q==', 'QQ==\n', 'Q-==', 'Q_==']) {
+    for (const spelling of ['QR==', 'QQ', 'QQ=', 'QQ===', 'Q Q==', 'QQ==\n', 'Q-==', 'Q_==']) {
       const members = [
         `"hello_hash":"${spelling}","public_key":"${toBase64(key)}","encapsulation":"${encapsulation}"`,
         `"hello_hash":"${toBase64(hash)}","public_key":"${spelling}","encapsulation":"${encapsulation}"`,
