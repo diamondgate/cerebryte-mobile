@@ -3,7 +3,8 @@
 // side checks every length the contract sets; the shim checks them again, so a wrong length
 // fails rather than reading or writing out of bounds. It refuses with null, false or 0, and the
 // Kotlin side names the call that was refused. Secrets live only in memory BoringSSL allocates,
-// which it cleanses when it frees it, or on the stack, cleansed before return.
+// which the shim or BoringSSL cleanses before it is freed, or on the stack, cleansed before
+// return.
 #include <jni.h>
 
 #include <openssl/aead.h>
@@ -26,14 +27,17 @@ namespace {
 constexpr size_t kMldsaPublicKeyBytes = MLDSA65_PUBLIC_KEY_BYTES;
 constexpr size_t kEcdsaPublicKeyBytes = 65;
 constexpr size_t kCompositePublicKeyBytes = kMldsaPublicKeyBytes + kEcdsaPublicKeyBytes;
+// len(ctx) is a single byte in RFC 10073, and ML-DSA takes a context of at most 255 bytes.
+constexpr size_t kMaxContextBytes = 255;
 constexpr size_t kTagBytes = 16;
 constexpr size_t kAesKeyBytes = 32;
 constexpr size_t kNonceBytes = 12;
 // The longest plaintext a seal takes: its ciphertext and tag must fit a Java array.
 constexpr size_t kMaxSealInputBytes = INT32_MAX - kTagBytes;
 
-// A copy of a Java byte array, in memory BoringSSL allocates and cleanses when it frees it. The
-// shim works on the copy, so the bytes it checks are the bytes it uses.
+// A copy of a Java byte array, in memory BoringSSL allocates, cleansed before it is freed: an
+// ML-DSA-65 seed is one such copy. The shim works on the copy, so the bytes it checks are the
+// bytes it uses.
 class Bytes {
  public:
   Bytes(JNIEnv *env, jbyteArray array)
@@ -44,7 +48,12 @@ class Bytes {
                               reinterpret_cast<jbyte *>(data_));
     }
   }
-  ~Bytes() { OPENSSL_free(data_); }
+  ~Bytes() {
+    if (data_ != nullptr) {
+      OPENSSL_cleanse(data_, size_);
+    }
+    OPENSSL_free(data_);
+  }
   Bytes(const Bytes &) = delete;
   Bytes &operator=(const Bytes &) = delete;
 
@@ -148,6 +157,36 @@ bool ParseCompositeKey(const Bytes &bytes, CompositeKey *out) {
          EC_KEY_set_public_key(out->ecdsa.get(), point.get());
 }
 
+// The ML-DSA-65 private key a 32-byte seed expands to, in memory BoringSSL allocates, cleansed
+// before it is freed. get() is null where the seed is not 32 bytes or BoringSSL fails.
+class MldsaPrivateKey {
+ public:
+  explicit MldsaPrivateKey(const Bytes &seed)
+      : key_(static_cast<MLDSA65_private_key *>(OPENSSL_malloc(sizeof(MLDSA65_private_key)))) {
+    if (key_ != nullptr &&
+        (seed.size() != MLDSA_SEED_BYTES ||
+         !MLDSA65_private_key_from_seed(key_, seed.data(), seed.size()))) {
+      Clear();
+    }
+  }
+  ~MldsaPrivateKey() { Clear(); }
+  MldsaPrivateKey(const MldsaPrivateKey &) = delete;
+  MldsaPrivateKey &operator=(const MldsaPrivateKey &) = delete;
+
+  const MLDSA65_private_key *get() const { return key_; }
+
+ private:
+  void Clear() {
+    if (key_ != nullptr) {
+      OPENSSL_cleanse(key_, sizeof(MLDSA65_private_key));
+      OPENSSL_free(key_);
+      key_ = nullptr;
+    }
+  }
+
+  MLDSA65_private_key *key_;
+};
+
 const EVP_HPKE_KEM *Kem() { return EVP_hpke_xwing(); }
 const EVP_HPKE_KDF *Kdf() { return EVP_hpke_hkdf_sha256(); }
 const EVP_HPKE_AEAD *Aead() { return EVP_hpke_aes_256_gcm(); }
@@ -203,6 +242,46 @@ CEREBRYTE_JNI(jboolean, compositeVerify)
   return MLDSA65_verify(&parsed.mldsa, sig.data(), MLDSA65_SIGNATURE_BYTES, rep.data(),
                         rep.size(), context.data(), context.size()) == 1 &&
          ECDSA_do_verify(digest, sizeof(digest), ecdsa.get(), parsed.ecdsa.get()) == 1;
+}
+
+// The 1952-byte ML-DSA-65 public key of the 32-byte `seed`, written to `public_key`, which must be
+// exactly that long; false otherwise.
+CEREBRYTE_JNI(jboolean, mldsaPublicKey)
+(JNIEnv *env, jobject, jbyteArray seed, jbyteArray public_key) {
+  ClearErrors clear;
+  Bytes seed_bytes(env, seed);
+  if (!seed_bytes.ok()) {
+    return false;
+  }
+  MldsaPrivateKey key(seed_bytes);
+  MLDSA65_public_key derived;
+  bssl::ScopedCBB encoded;
+  return key.get() != nullptr && MLDSA65_public_from_private(&derived, key.get()) &&
+         CBB_init(encoded.get(), kMldsaPublicKeyBytes) &&
+         MLDSA65_marshal_public_key(encoded.get(), &derived) &&
+         CBB_len(encoded.get()) == kMldsaPublicKeyBytes &&
+         WriteExact(env, public_key, CBB_data(encoded.get()), kMldsaPublicKeyBytes);
+}
+
+// ML-DSA-65's hedged signature of the message representative M' under `mldsa_context`, the
+// scheme's label, with the key of the 32-byte `seed`: 3309 bytes, or null. The context is at most
+// 255 bytes, as ML-DSA requires.
+CEREBRYTE_JNI(jbyteArray, mldsaSign)
+(JNIEnv *env, jobject, jbyteArray seed, jbyteArray representative, jbyteArray mldsa_context) {
+  ClearErrors clear;
+  Bytes seed_bytes(env, seed);
+  Bytes rep(env, representative);
+  Bytes context(env, mldsa_context);
+  if (!seed_bytes.ok() || !rep.ok() || !context.ok() || context.size() > kMaxContextBytes) {
+    return nullptr;
+  }
+  MldsaPrivateKey key(seed_bytes);
+  uint8_t signature[MLDSA65_SIGNATURE_BYTES];
+  if (key.get() == nullptr || !MLDSA65_sign(signature, key.get(), rep.data(), rep.size(),
+                                            context.data(), context.size())) {
+    return nullptr;
+  }
+  return NewArray(env, signature, sizeof(signature));
 }
 
 // A fresh X-Wing key from BoringSSL's secure random source, its public key written to

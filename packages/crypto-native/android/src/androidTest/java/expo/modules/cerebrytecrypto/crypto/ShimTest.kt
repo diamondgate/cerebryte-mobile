@@ -62,6 +62,42 @@ class ShimTest {
   }
 
   @Test
+  fun writesAnMldsaPublicKeyOnlyFromASeedOfItsLengthToAnArrayOfItsLength() {
+    val seed = ByteArray(WrappedSeed.SEED_SIZE) { it.toByte() }
+    val publicKey = ByteArray(CompositeSignature.MLDSA_PUBLIC_KEY_SIZE)
+    assertTrue(BoringSsl.mldsaPublicKey(seed, publicKey))
+    assertFalse(publicKey.all { it == 0.toByte() })
+    for (size in around(CompositeSignature.MLDSA_PUBLIC_KEY_SIZE)) {
+      val out = ByteArray(size)
+      assertFalse("$size bytes", BoringSsl.mldsaPublicKey(seed, out))
+      assertTrue("$size bytes", out.all { it == 0.toByte() })
+    }
+    for (size in around(WrappedSeed.SEED_SIZE)) {
+      val out = ByteArray(CompositeSignature.MLDSA_PUBLIC_KEY_SIZE)
+      assertFalse("a seed of $size bytes", BoringSsl.mldsaPublicKey(seed.copyOf(size), out))
+      assertTrue("a seed of $size bytes", out.all { it == 0.toByte() })
+    }
+  }
+
+  @Test
+  fun signsWithMldsaOnlyFromASeedOfItsLengthUnderAContextOfAtMost255Bytes() {
+    val seed = ByteArray(WrappedSeed.SEED_SIZE) { it.toByte() }
+    val representative = ByteArray(0)
+    for (context in listOf(ByteArray(0), label, ByteArray(255))) {
+      val signature = BoringSsl.mldsaSign(seed, representative, context)
+      assertEquals(
+        "a context of ${context.size}",
+        CompositeSignature.MLDSA_SIGNATURE_SIZE,
+        signature?.size
+      )
+    }
+    assertNull("a context of 256", BoringSsl.mldsaSign(seed, representative, ByteArray(256)))
+    for (size in around(WrappedSeed.SEED_SIZE)) {
+      assertNull("a seed of $size bytes", BoringSsl.mldsaSign(seed.copyOf(size), label, label))
+    }
+  }
+
+  @Test
   fun writesAnXWingPublicKeyOnlyToAnArrayOfItsLength() {
     for (size in around(XWingKey.PUBLIC_KEY_SIZE)) {
       val out = ByteArray(size)

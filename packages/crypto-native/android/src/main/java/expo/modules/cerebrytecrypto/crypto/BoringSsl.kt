@@ -20,6 +20,16 @@ internal object BoringSsl {
     mldsaContext: ByteArray
   ): Boolean
 
+  /** The ML-DSA-65 public key of the 32-byte [seed], written to [publicKey]; false on failure. */
+  external fun mldsaPublicKey(seed: ByteArray, publicKey: ByteArray): Boolean
+
+  /** ML-DSA-65's hedged signature of [representative] under [mldsaContext]: 3309 bytes, or null. */
+  external fun mldsaSign(
+    seed: ByteArray,
+    representative: ByteArray,
+    mldsaContext: ByteArray
+  ): ByteArray?
+
   /** A key to free with [xwingFree], its public key written to [publicKey]; 0 on failure. */
   external fun xwingGenerate(publicKey: ByteArray): Long
 
