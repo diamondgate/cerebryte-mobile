@@ -1,6 +1,6 @@
 {
   "repository": "diamondgate/cerebryte",
-  "commit": "be3bb0ee21fca2cd62829c4b853d2ac7f31a1d1a",
+  "commit": "f7db5a629161ee8b83eb5186fb53a6f0d7a00865",
   "files": {
     "rfc10073-mldsa65-ecdsa-p256-sha512.json": {
       "source": "Tests/CerebryteProtocolTests/Resources/rfc10073-mldsa65-ecdsa-p256-sha512.json",
@@ -20,7 +20,7 @@
     },
     "roster.json": {
       "source": "spec/vectors/roster.json",
-      "sha256": "bbccd496d05e0c29a64bdabadfc670cd09ced336d3bc51684427049cda006fa7"
+      "sha256": "1c328989751588f68f081f57d677f1113a582720c9358d62d6a32772ee16f9a8"
     },
     "prekey.json": {
       "source": "spec/vectors/prekey.json",
