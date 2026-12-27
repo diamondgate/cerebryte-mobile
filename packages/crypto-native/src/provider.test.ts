@@ -163,7 +163,7 @@ describe('randomBytes', () => {
   });
 });
 
-// As on Android, whose module has only the hashes, random bytes and clock so far.
+// A native module with only the hashes, random bytes and clock.
 describe('methods a native module without them fails closed on', () => {
   const unsupported = [
     'generateSigningKey',

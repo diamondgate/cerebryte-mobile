@@ -8,11 +8,17 @@ import { URL } from 'node:url';
 /** Set to a directory to record: each test file writes its calls there as one JSON array. */
 export const RECORD_DIR_VARIABLE = 'CEREBRYTE_PROVIDER_TRANSCRIPT_DIR';
 
-/** Where native-vectors.mjs writes the transcript. Git ignores it. */
-export const transcriptUrl = new URL(
-  '../packages/crypto-native/ios/Tests/provider-transcript.json',
-  import.meta.url,
-);
+/**
+ * Where native-vectors.mjs writes the transcript: for the iOS tests, and as an asset of the Android
+ * instrumentation tests. Git ignores both.
+ */
+export const transcriptUrls = [
+  new URL('../packages/crypto-native/ios/Tests/provider-transcript.json', import.meta.url),
+  new URL(
+    '../packages/crypto-native/android/src/androidTest/assets/provider-transcript.json',
+    import.meta.url,
+  ),
+];
 
 /** Every call the test files of one run recorded, read from `dir`. */
 export function readRun(dir) {
