@@ -23,6 +23,19 @@ public class CerebryteCryptoModule: Module {
       ElapsedClock.milliseconds()
     }
 
+    // The Secure Enclave on a device, software keys on the simulator; stored in the Keychain.
+    AsyncFunction("generateSigningKey") { () throws -> SigningKeyObject in
+      SigningKeyObject(try SigningKey.generate())
+    }
+
+    AsyncFunction("loadSigningKey") { (id: String) throws -> SigningKeyObject in
+      SigningKeyObject(try SigningKey.load(id: id))
+    }
+
+    AsyncFunction("deleteSigningKey") { (id: String) throws in
+      try SigningKey.delete(id: id)
+    }
+
     AsyncFunction("checkPublicKey") { (publicKey: Data) -> Bool in
       CompositeSignature.checkPublicKey(publicKey)
     }
@@ -67,6 +80,30 @@ public class CerebryteCryptoModule: Module {
     // The handle classes have no constructor, so JavaScript cannot make one: only the functions
     // above mint them. releaseAsync drops the key or context, and the adapter then calls Expo's
     // release() to detach the JavaScript object from it.
+    Class(SigningKeyObject.self) {
+      AsyncFunction("keyId") { (object: SigningKeyObject) -> String in
+        object.key.id
+      }
+
+      AsyncFunction("publicKey") { (object: SigningKeyObject) -> Data in
+        object.key.publicKey
+      }
+
+      // { mldsa, ecdsa }, each "hardware" or "software".
+      AsyncFunction("protection") { (object: SigningKeyObject) -> [String: String] in
+        object.key.protection.dictionary
+      }
+
+      AsyncFunction("sign") {
+        (object: SigningKeyObject, message: Data, context: Data) throws -> Data in
+        try object.key.sign(message: message, context: context)
+      }
+
+      AsyncFunction("releaseAsync") { (object: SigningKeyObject) in
+        object.key.release()
+      }
+    }
+
     Class(DecapsulationKeyObject.self) {
       AsyncFunction("publicKey") { (object: DecapsulationKeyObject) -> Data in
         object.key.publicKey
@@ -103,6 +140,15 @@ public class CerebryteCryptoModule: Module {
         object.context.release()
       }
     }
+  }
+}
+
+/// A composite signing key, held natively behind its lock; JavaScript holds only the handle.
+final class SigningKeyObject: SharedObject, @unchecked Sendable {
+  let key: SigningKey
+
+  init(_ key: SigningKey) {
+    self.key = key
   }
 }
 
