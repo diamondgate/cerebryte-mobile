@@ -264,6 +264,36 @@ describe('X-Wing keys', () => {
     const { provider } = fakeNative();
     await expect(loosely(provider.releaseDecapsulationKey, key)).rejects.toThrow(TypeError);
   });
+
+  it('refuses a key made through the constructor of one it minted', async () => {
+    const { native, provider } = fakeNative();
+    const { privateKey } = await provider.generateDecapsulationKey();
+    const Handle = privateKey.constructor as new (chain: unknown) => object;
+    const smuggled = fakeKey();
+    const forged = new Handle({
+      run: (step: (key: unknown) => Promise<unknown>) => step(smuggled),
+      release: async () => undefined,
+    });
+    await expect(
+      loosely(provider.setupRecipient, forged, filled(1120, 2), new Uint8Array(0)),
+    ).rejects.toThrow('not a decapsulation key of this provider');
+    await expect(loosely(provider.releaseDecapsulationKey, forged)).rejects.toThrow(TypeError);
+    expect(native.setupRecipient).not.toHaveBeenCalled();
+  });
+
+  it('refuses a key another provider minted, and leaves it to that provider', async () => {
+    const ours = fakeNative();
+    const theirs = fakeNative();
+    const { privateKey } = await theirs.provider.generateDecapsulationKey();
+    await expect(
+      ours.provider.setupRecipient(privateKey, filled(1120, 2), new Uint8Array(0)),
+    ).rejects.toThrow('not a decapsulation key of this provider');
+    await expect(ours.provider.releaseDecapsulationKey(privateKey)).rejects.toThrow(TypeError);
+    expect(ours.native.setupRecipient).not.toHaveBeenCalled();
+    expect(theirs.keys[0]!.releaseAsync).not.toHaveBeenCalled();
+    await theirs.provider.setupRecipient(privateKey, filled(1120, 2), new Uint8Array(0));
+    expect(theirs.native.setupRecipient).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('setupSender', () => {
@@ -362,6 +392,25 @@ describe('a sending context', () => {
     );
     await context.release();
     expect(native.seal).toHaveBeenCalledTimes(1);
+    expect(native.releaseAsync).toHaveBeenCalledTimes(1);
+  });
+
+  // A native fault: the native seal used a sequence number, so the context cannot go on in step.
+  it('releases the context when a native seal answers the wrong length', async () => {
+    const { context, native } = await sending();
+    const first = held<Uint8Array>();
+    native.seal.mockReturnValueOnce(first.promise);
+    const seals = [
+      context.seal(new Uint8Array(0), Uint8Array.of(1)),
+      context.seal(new Uint8Array(0), Uint8Array.of(2)),
+    ];
+    first.resolve(filled(18, 0));
+    await expect(seals[0]).rejects.toThrow('seal: the native module did not return 17 bytes');
+    await expect(seals[1]).rejects.toThrow('The HPKE context is released');
+    expect(native.seal).toHaveBeenCalledTimes(1);
+    expect(native.releaseAsync).toHaveBeenCalledTimes(1);
+    expect(native.release).toHaveBeenCalledTimes(1);
+    await context.release();
     expect(native.releaseAsync).toHaveBeenCalledTimes(1);
   });
 
@@ -465,6 +514,36 @@ describe('a receiving context', () => {
     expect(await context.open(new Uint8Array(0), Uint8Array.of(0))).toBeNull();
     expect(await context.open(new Uint8Array(0), concatBytes(Uint8Array.of(3), TAG))).toEqual(
       Uint8Array.of(3),
+    );
+  });
+
+  // A native fault: the native open moved the sequence, so the context cannot go on in step.
+  it('releases the context when a native open answers the wrong length', async () => {
+    const { context, native } = await receiving();
+    const first = held<Uint8Array | null>();
+    native.open.mockReturnValueOnce(first.promise);
+    const ciphertext = concatBytes(Uint8Array.of(1, 2), TAG);
+    const opens = [
+      context.open(new Uint8Array(0), ciphertext),
+      context.open(new Uint8Array(0), ciphertext),
+    ];
+    first.resolve(Uint8Array.of(1));
+    await expect(opens[0]).rejects.toThrow('open: the native module did not return 2 bytes');
+    await expect(opens[1]).rejects.toThrow('The HPKE context is released');
+    expect(native.open).toHaveBeenCalledTimes(1);
+    expect(native.releaseAsync).toHaveBeenCalledTimes(1);
+    expect(native.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('still releases the context when that native release rejects', async () => {
+    const { context, native } = await receiving();
+    native.open.mockResolvedValueOnce(Uint8Array.of(1));
+    native.releaseAsync.mockRejectedValueOnce(new Error('native failure'));
+    const ciphertext = concatBytes(Uint8Array.of(1, 2), TAG);
+    await expect(context.open(new Uint8Array(0), ciphertext)).rejects.toThrow(TypeError);
+    expect(native.release).toHaveBeenCalledTimes(1);
+    await expect(context.open(new Uint8Array(0), ciphertext)).rejects.toThrow(
+      'The HPKE context is released',
     );
   });
 

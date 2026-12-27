@@ -140,40 +140,55 @@ class Chain<Native extends NativeHandle> {
   }
 
   /**
+   * Runs a native `call` that commits, such as a seal or open that moves the sequence, then
+   * `check`s its answer. A refused answer is a native fault: the context has moved past a message
+   * the caller never gets, so the handle is released before any later call runs, and each of
+   * those rejects as released rather than running out of step.
+   */
+  runCommitted<Answer, Result>(
+    call: (native: Native) => Promise<Answer>,
+    check: (answer: Answer) => Result,
+  ): Promise<Result> {
+    return this.run(async (native) => {
+      const answer = await call(native);
+      try {
+        return check(answer);
+      } catch (error) {
+        await this.#drop(native).catch(() => undefined);
+        throw error;
+      }
+    });
+  }
+
+  /**
    * Once every earlier call is done: marks the handle released, has the native module drop the
    * key or context, then detaches the JavaScript object. Idempotent.
    */
   release(): Promise<void> {
     const done = this.#queue.then(async () => {
-      const native = this.#native;
-      if (!native) return;
-      this.#native = null;
-      try {
-        await native.releaseAsync();
-      } finally {
-        native.release();
-      }
+      if (this.#native) await this.#drop(this.#native);
     });
     this.#queue = done.catch(() => undefined);
     return done;
   }
+
+  async #drop(native: Native): Promise<void> {
+    this.#native = null;
+    try {
+      await native.releaseAsync();
+    } finally {
+      native.release();
+    }
+  }
 }
 
-/** The provider's opaque handle to a native X-Wing key. Only the provider makes one. */
+/**
+ * The provider's opaque handle to a native X-Wing key. It holds nothing: the provider that minted
+ * it keeps its chain, so a handle made any other way, or by another provider, has none.
+ */
 class DecapsulationKeyHandle {
-  readonly #chain: Chain<NativeDecapsulationKey>;
-
-  constructor(chain: Chain<NativeDecapsulationKey>) {
-    this.#chain = chain;
-  }
-
-  /** The chain of a handle the provider made, or a TypeError for anything else. */
-  static chainOf(key: unknown): Chain<NativeDecapsulationKey> {
-    if (!(key instanceof DecapsulationKeyHandle) || !(#chain in key)) {
-      throw new TypeError('not a decapsulation key of this provider');
-    }
-    return key.#chain;
-  }
+  /** Only for the type checker, which then takes no other object for a handle. */
+  declare private readonly nominal: never;
 }
 
 /** Only as a type: nothing outside the provider can make one. */
@@ -189,8 +204,9 @@ class SenderContext implements HpkeSenderContext {
   async seal(additionalData: Uint8Array, plaintext: Uint8Array): Promise<Uint8Array> {
     const aad = copyBytes(additionalData, 'seal: additional data');
     const data = copyBytes(plaintext, 'seal: plaintext');
-    return this.#chain.run(async (native) =>
-      checkedBytes(await native.seal(aad, data), data.length + TAG_LENGTH, 'seal'),
+    return this.#chain.runCommitted(
+      (native) => native.seal(aad, data),
+      (sealed) => checkedBytes(sealed, data.length + TAG_LENGTH, 'seal'),
     );
   }
 
@@ -213,10 +229,11 @@ class RecipientContext implements HpkeRecipientContext {
   async open(additionalData: Uint8Array, ciphertext: Uint8Array): Promise<Uint8Array | null> {
     const aad = copyBytes(additionalData, 'open: additional data');
     const data = copyBytes(ciphertext, 'open: ciphertext');
-    return this.#chain.run(async (native) => {
-      const plaintext = await native.open(aad, data);
-      return plaintext === null ? null : checkedBytes(plaintext, data.length - TAG_LENGTH, 'open');
-    });
+    return this.#chain.runCommitted(
+      (native) => native.open(aad, data),
+      (plaintext) =>
+        plaintext === null ? null : checkedBytes(plaintext, data.length - TAG_LENGTH, 'open'),
+    );
   }
 
   release(): Promise<void> {
@@ -237,6 +254,14 @@ export function createNativeCryptoProvider(native: CryptoNativeModule): NativeCr
   const setupRecipient = native.setupRecipient?.bind(native);
   const aesGcmSeal = native.aesGcmSeal?.bind(native);
   const aesGcmOpen = native.aesGcmOpen?.bind(native);
+
+  // Filled only where this provider mints a key handle.
+  const keyChains = new WeakMap<DecapsulationKeyHandle, Chain<NativeDecapsulationKey>>();
+  const chainOf = (key: DecapsulationKeyHandle): Chain<NativeDecapsulationKey> => {
+    const chain = keyChains.get(key);
+    if (!chain) throw new TypeError('not a decapsulation key of this provider');
+    return chain;
+  };
 
   return {
     // Signing is not native yet. The core reads these rejections as it does any provider
@@ -291,7 +316,9 @@ export function createNativeCryptoProvider(native: CryptoNativeModule): NativeCr
             const publicKey = await chain.run(async (key) =>
               checkedBytes(await key.publicKey(), XWING_PUBLIC_KEY_LENGTH, 'publicKey'),
             );
-            return { privateKey: new DecapsulationKeyHandle(chain), publicKey };
+            const privateKey = new DecapsulationKeyHandle();
+            keyChains.set(privateKey, chain);
+            return { privateKey, publicKey };
           } catch (error) {
             await chain.release().catch(() => undefined);
             throw error;
@@ -301,7 +328,7 @@ export function createNativeCryptoProvider(native: CryptoNativeModule): NativeCr
 
     // Where there is no X-Wing key, there is nothing to release.
     releaseDecapsulationKey: generateDecapsulationKey
-      ? async (key) => DecapsulationKeyHandle.chainOf(key).release()
+      ? async (key) => chainOf(key).release()
       : unsupported('releaseDecapsulationKey'),
 
     setupSender: setupSender
@@ -333,7 +360,7 @@ export function createNativeCryptoProvider(native: CryptoNativeModule): NativeCr
 
     setupRecipient: setupRecipient
       ? async (key, encapsulation, info) => {
-          const chain = DecapsulationKeyHandle.chainOf(key);
+          const chain = chainOf(key);
           const bytes = copyBytes(encapsulation, 'setupRecipient: encapsulation');
           const infoBytes = copyBytes(info, 'setupRecipient: info');
           if (bytes.length !== ENCAPSULATION_LENGTH) {
