@@ -2,8 +2,9 @@ name: native
 
 # Check-only: tests the native module's CryptoKit code on an iOS Simulator, with its Keychain tests
 # in a host app signed to run locally, checks a device build of it has no software signer, bundles
-# the JavaScript, and builds the app with the module for the iOS Simulator and for Android. No
-# secrets, no signing identity and no uploads.
+# the JavaScript, builds the app with the module for the iOS Simulator and for Android, and tests
+# the module's BoringSSL code on an Android emulator. No secrets, no signing identity and no
+# uploads.
 on:
   pull_request:
   push:
@@ -35,7 +36,7 @@ jobs:
 
       - name: Decide whether the native build's inputs changed
         id: scope
-        run: .github/scripts/native-scope.sh ios
+        run: .github/scripts/native-scope.sh transcript
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: steps.scope.outputs.native == 'true'
@@ -129,7 +130,12 @@ jobs:
   android:
     name: android
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
+    env:
+      # The emulator's system image, shared by the AVD cache key and both emulator steps.
+      EMULATOR_API_LEVEL: "36"
+      EMULATOR_TARGET: google_apis
+      EMULATOR_ARCH: x86_64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -138,7 +144,7 @@ jobs:
 
       - name: Decide whether the native build's inputs changed
         id: scope
-        run: .github/scripts/native-scope.sh
+        run: .github/scripts/native-scope.sh transcript
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: steps.scope.outputs.native == 'true'
@@ -162,6 +168,23 @@ jobs:
           echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
           "$JAVA_HOME_17_X64/bin/java" -version
 
+      # The module's native build names the Android SDK's CMake package by exact version, which the
+      # Android Gradle plugin does not install itself: the version comes from the module's
+      # build.gradle, so the two cannot drift.
+      - name: Install the module's CMake
+        if: steps.scope.outputs.native == 'true'
+        run: |
+          version=$(sed -n 's/^ *version "\([0-9.]*\)"$/\1/p' packages/crypto-native/android/build.gradle)
+          test -n "$version"
+          .github/scripts/network-retry.sh \
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "cmake;$version"
+
+      # What the core's tests ask of the test providers with fixed inputs, and what each gave, as an
+      # asset of the module's instrumentation tests.
+      - name: Record the provider transcript
+        if: steps.scope.outputs.native == 'true'
+        run: npm run vectors:native
+
       - name: Prebuild
         if: steps.scope.outputs.native == 'true'
         working-directory: apps/mobile
@@ -173,9 +196,97 @@ jobs:
         if: steps.scope.outputs.native == 'true'
         uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
-      - name: Build the debug app for x86_64
+      # Caches Gradle's downloads and build cache. Only main writes the cache; a pull request reads
+      # it.
+      - name: Set up Gradle
+        if: steps.scope.outputs.native == 'true'
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      # The module's native build downloads BoringSSL from the release its pin names, and refuses a
+      # tarball whose sha256 differs. Builds the instrumentation tests too, so the emulator step
+      # downloads nothing.
+      - name: Build the debug app and the module's instrumentation tests for x86_64
         if: steps.scope.outputs.native == 'true'
         working-directory: apps/mobile/android
         run: >
           "$GITHUB_WORKSPACE/.github/scripts/network-retry.sh"
-          ./gradlew assembleDebug --no-daemon -PreactNativeArchitectures=x86_64
+          ./gradlew assembleDebug :cerebryte-mobile-crypto-native:assembleDebugAndroidTest
+          --no-daemon -PreactNativeArchitectures=x86_64
+
+      - name: Check the x86_64 native library's exports and page alignment
+        if: steps.scope.outputs.native == 'true'
+        run: >
+          .github/scripts/android-native-lib.sh
+          apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk x86_64
+
+      - name: Enable KVM
+        if: steps.scope.outputs.native == 'true'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Cache the AVD
+        if: steps.scope.outputs.native == 'true'
+        id: avd-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: avd-${{ env.EMULATOR_API_LEVEL }}-${{ env.EMULATOR_TARGET }}-${{ env.EMULATOR_ARCH }}-runner-v2.38.0
+
+      # A cold boot to a snapshot, saved only where the cache has no AVD yet.
+      - name: Create the AVD and its snapshot
+        if: steps.scope.outputs.native == 'true' && steps.avd-cache.outputs.cache-hit != 'true'
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: ${{ env.EMULATOR_API_LEVEL }}
+          target: ${{ env.EMULATOR_TARGET }}
+          arch: ${{ env.EMULATOR_ARCH }}
+          force-avd-creation: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: false
+          script: echo "Created the AVD snapshot"
+
+      # Replays the transcript against BoringSSL, with the module's own tests, on the emulator.
+      - name: Test the BoringSSL code on the Android emulator
+        if: steps.scope.outputs.native == 'true'
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: ${{ env.EMULATOR_API_LEVEL }}
+          target: ${{ env.EMULATOR_TARGET }}
+          arch: ${{ env.EMULATOR_ARCH }}
+          force-avd-creation: false
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          working-directory: apps/mobile/android
+          script: ./gradlew :cerebryte-mobile-crypto-native:connectedDebugAndroidTest --no-daemon -PreactNativeArchitectures=x86_64
+
+      # A renamed or emptied suite would leave less to run, and pass: the transcript replay must have
+      # run, and no fewer tests than the module had when this was set.
+      - name: Count the instrumentation tests
+        if: steps.scope.outputs.native == 'true'
+        run: |
+          results=$(cat packages/crypto-native/android/build/outputs/androidTest-results/connected/debug/*.xml)
+          tests=$(grep -o '<testcase ' <<< "$results" | wc -l)
+          skipped=$(grep -c '<skipped' <<< "$results" || true)
+          grep -q 'testsuite name="expo.modules.cerebrytecrypto.crypto.TranscriptTest" tests="1" failures="0" errors="0" skipped="0"' <<< "$results"
+          echo "::notice title=Android instrumentation tests::$tests ran, $skipped skipped"
+          test "$tests" -ge 47
+
+      # Devices are arm64, and need the 16 KB alignment most, so the library built for arm64-v8a is
+      # checked as well, with no emulator. Built last, as it replaces the x86_64 APK.
+      - name: Build the debug app for arm64-v8a
+        if: steps.scope.outputs.native == 'true'
+        working-directory: apps/mobile/android
+        run: >
+          "$GITHUB_WORKSPACE/.github/scripts/network-retry.sh"
+          ./gradlew assembleDebug --no-daemon -PreactNativeArchitectures=arm64-v8a
+
+      - name: Check the arm64-v8a native library's exports and page alignment
+        if: steps.scope.outputs.native == 'true'
+        run: >
+          .github/scripts/android-native-lib.sh
+          apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk arm64-v8a

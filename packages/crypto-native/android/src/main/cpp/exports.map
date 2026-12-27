@@ -1,0 +1,7 @@
+/* Only the JNI functions of the crypto package leave libcerebryte_crypto.so. */
+{
+  global:
+    Java_expo_modules_cerebrytecrypto_crypto_BoringSsl_*;
+  local:
+    *;
+};

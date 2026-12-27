@@ -18,11 +18,11 @@ final class TranscriptTests: XCTestCase {
   /// it gave when these were set. A change to the core's tests that lowers one needs a reason.
   private static let floors: [String: Int] = [
     "verify true": 64, "verify false": 60, "checkPublicKey false": 11,
-    "checkEncapsulationKey false": 19, "aesGcmOpen rejects": 4,
-    "decapsulationKeyFromSeed rejects": 4, "setupRecipient rejects": 12, "open null": 10,
-    "open bytes": 62,
+    "checkEncapsulationKey false": 21, "checkEncapsulationKey true": 16, "aesGcmOpen rejects": 4,
+    "decapsulate bytes": 10, "decapsulationKeyFromSeed rejects": 4, "setupRecipient rejects": 14,
+    "open null": 10, "open bytes": 62,
   ]
-  private static let entryFloor = 454
+  private static let entryFloor = 467
 
   /// Comparisons made, by "method outcome", the outcome being what the entry recorded.
   private var compared: [String: Int] = [:]

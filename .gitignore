@@ -9,11 +9,14 @@ expo-env.d.ts
 apps/mobile/ios/
 apps/mobile/android/
 
-# The native module's SwiftPM test builds, and the provider transcript npm run vectors:native
-# writes
+# The native module's SwiftPM test builds, its Android native build, and the provider transcript
+# npm run vectors:native writes
 packages/crypto-native/ios/.build/
 packages/crypto-native/ios/.swiftpm/
 packages/crypto-native/ios/Tests/provider-transcript.json
+packages/crypto-native/android/.cxx/
+packages/crypto-native/android/build/
+packages/crypto-native/android/src/androidTest/assets/provider-transcript.json
 packages/crypto-native/ios/KeychainHost/**/xcuserdata/
 
 # Local configuration and signing material

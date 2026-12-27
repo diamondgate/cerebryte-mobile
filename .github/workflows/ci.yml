@@ -86,6 +86,18 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/sync-engine-spec.mjs --verify
 
+      - name: BoringSSL pin intact
+        if: steps.scope.outputs.code == 'true'
+        run: npm run check:boringssl
+
+      # The job's read-only token only raises the API rate limit for the check that the pinned
+      # BoringSSL release is a final release whose tarball has the pinned digest.
+      - name: BoringSSL pin matches its release
+        if: steps.scope.outputs.code == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/check-boringssl-pin.mjs --verify
+
       # Bundles the app for iOS and Android with no credentials and no account.
       - name: App bundles
         if: steps.scope.outputs.code == 'true'

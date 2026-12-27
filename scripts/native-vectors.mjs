@@ -1,11 +1,12 @@
-// Writes packages/crypto-native/ios/Tests/provider-transcript.json for the native providers' tests
-// to replay: runs the tests twice, recording each run's provider calls, and keeps the calls both
-// runs made alike. Fails if either run fails.
+// Writes provider-transcript.json for the native providers' tests to replay, to
+// packages/crypto-native/ios/Tests and packages/crypto-native/android/src/androidTest/assets: runs
+// the tests twice, recording each run's provider calls, and keeps the calls both runs made alike.
+// Fails if either run fails.
 // Usage: npm run vectors:native
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath, URL } from 'node:url';
 import {
@@ -13,7 +14,7 @@ import {
   fixedEntries,
   readRun,
   RECORD_DIR_VARIABLE,
-  transcriptUrl,
+  transcriptUrls,
 } from './provider-transcript.mjs';
 
 const RUNS = 2;
@@ -48,9 +49,13 @@ const transcript = {
     'written by npm run vectors:native. A native provider must give the same. Bytes are base64.',
   entries,
 };
-writeFileSync(transcriptUrl, `${JSON.stringify(transcript, null, 1)}\n`);
+const paths = transcriptUrls.map((url) => fileURLToPath(url));
+for (const path of paths) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `${JSON.stringify(transcript, null, 1)}\n`);
+}
 process.stdout.write(
-  `Wrote ${entries.length} entries to ${fileURLToPath(transcriptUrl)}:\n` +
+  `Wrote ${entries.length} entries to ${paths.join(' and ')}:\n` +
     Object.entries(countByMethod(entries))
       .map(([method, count]) => `  ${method}: ${count}\n`)
       .join(''),

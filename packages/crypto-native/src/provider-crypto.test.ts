@@ -1,4 +1,4 @@
-// The adapter over a native module with the checks, X-Wing, HPKE and AES-GCM, as on iOS.
+// The adapter over a native module with the checks, X-Wing, HPKE and AES-GCM, as on iOS and Android.
 import { concatBytes } from '@cerebryte-mobile/core';
 import { describe, expect, it, vi } from 'vitest';
 import { createNativeCryptoProvider } from './provider';
@@ -35,7 +35,7 @@ const fakeRecipient = () =>
   });
 
 /**
- * A stand-in for the iOS module: fixed answers, every call recorded, and every handle it mints
+ * A stand-in for the native module: fixed answers, every call recorded, and every handle it mints
  * kept, unless an override answers instead.
  */
 function fakeNative(overrides: Partial<CryptoNativeModule> = {}) {

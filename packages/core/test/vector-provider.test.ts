@@ -28,6 +28,23 @@ const SMALL_ORDER: Record<string, Uint8Array> = {
   'u = p + 1': littleEndian(P + 1n),
   'order 8, first': fromHex('e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800'),
   'order 8, second': fromHex('5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157'),
+  // RFC 7748 masks bit 255 before it reads u, so these are u = 1 and u = p + 1.
+  'u = 1 with bit 255 set': littleEndian(1n + 2n ** 255n),
+  'u = p + 1 with bit 255 set': littleEndian(P + 1n + 2n ** 255n),
+};
+
+/**
+ * u-coordinates X25519 reads as another u, of large order: RFC 7748 masks bit 255 and reduces u
+ * modulo p. X-Wing hashes the X25519 bytes as given, so the platforms must agree on these too.
+ */
+const NONCANONICAL: Record<string, (u: Uint8Array) => Uint8Array> = {
+  "the vector's u with bit 255 set": (u) => {
+    const set = new Uint8Array(u);
+    set[31] = (set[31] ?? 0) | 0x80;
+    return set;
+  },
+  'u = p + 9, read as 9': () => littleEndian(P + 9n),
+  'u = 2^255 - 1, read as 18': () => littleEndian(2n ** 255n - 1n),
 };
 
 /** `publicKey` with ML-KEM coefficient `index` (0 to 767) set to `value`. */
@@ -166,6 +183,13 @@ describe('checkEncapsulationKey', () => {
     await expect(provider.setupSender(key, INFO)).rejects.toThrow();
   });
 
+  it.each(Object.entries(NONCANONICAL))('takes an X25519 key at %s', async (_, nonCanonical) => {
+    const key = withX25519(VECTOR_KEY, nonCanonical(VECTOR_KEY.subarray(-32)));
+    expect(await provider.checkEncapsulationKey(key)).toBe(true);
+    const { encapsulation } = await provider.setupSender(key, INFO);
+    expect(encapsulation).toHaveLength(ENCAPSULATION_LENGTH);
+  });
+
   it('is what setupSender requires', async () => {
     await expect(
       provider.setupSender(withCoefficient(VECTOR_KEY, 0, 3329), INFO),
@@ -272,6 +296,18 @@ describe('HPKE base mode in the vector provider', () => {
       provider.setupRecipient(privateKey, withX25519(encapsulation, u), INFO),
     ).rejects.toThrow();
   });
+
+  it.each(Object.entries(NONCANONICAL))(
+    'decapsulates, and sets up a context for, an X25519 share at %s',
+    async (_, nonCanonical) => {
+      const { privateKey, encapsulation } = await seeded();
+      const share = withX25519(encapsulation, nonCanonical(encapsulation.subarray(-32)));
+      const secret = await provider.decapsulate(privateKey, share);
+      expect(secret).toHaveLength(32);
+      expect(secret).not.toStrictEqual(bytes(VECTOR.ss));
+      await provider.setupRecipient(privateKey, share, INFO);
+    },
+  );
 
   it('sets up a context, which opens nothing, for an ML-KEM ciphertext not made for the key', async () => {
     const { recipient, sender } = await pair();

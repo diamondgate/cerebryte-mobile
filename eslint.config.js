@@ -28,7 +28,17 @@ const dynamicNoble = {
 };
 
 export default tseslint.config(
-  { ignores: ['**/dist', '**/.expo', '**/expo-env.d.ts', '**/node_modules'] },
+  {
+    ignores: [
+      '**/dist',
+      '**/.expo',
+      '**/expo-env.d.ts',
+      '**/node_modules',
+      // The native module's Android build output, its test reports included.
+      'packages/crypto-native/android/build',
+      'packages/crypto-native/android/.cxx',
+    ],
+  },
   js.configs.recommended,
   tseslint.configs.recommended,
   {
