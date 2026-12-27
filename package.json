@@ -16,7 +16,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "vitest run",
-    "check:engine-spec": "node scripts/check-engine-spec.mjs"
+    "check:engine-spec": "node scripts/check-engine-spec.mjs",
+    "vectors:native": "node scripts/native-vectors.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
