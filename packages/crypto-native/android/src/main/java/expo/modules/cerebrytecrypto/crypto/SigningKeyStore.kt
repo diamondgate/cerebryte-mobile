@@ -1,10 +1,12 @@
 package expo.modules.cerebrytecrypto.crypto
 
 import android.content.Context
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import android.os.UserManager
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import android.security.keystore.StrongBoxUnavailableException
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -13,7 +15,9 @@ import java.security.Key
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.KeyStoreException
 import java.security.PrivateKey
+import java.security.ProviderException
 import java.security.PublicKey
 import java.security.spec.ECGenParameterSpec
 import javax.crypto.KeyGenerator
@@ -27,10 +31,10 @@ import javax.crypto.SecretKey
  * - the record ([SigningKeyRecord]), with the wrapped seed and the public key, in the app's
  *   no-backup files directory, so it is never backed up nor restored to another device.
  *
- * Each Keystore key is asked of StrongBox, and of the trusted execution environment where the
- * device has no StrongBox. A key the Keystore holds anywhere else, in software or at a level it
- * does not report, is refused, and no software key is made in its place. The app's store takes
- * the levels [KeystorePolicy.SECURE_HARDWARE] takes, and no other policy is in the app.
+ * Each Keystore key is asked of StrongBox, and of the trusted execution environment where StrongBox
+ * cannot make it. A key the Keystore holds anywhere else, in software or at a level it does not
+ * report, is refused, and no software key is made in its place. The app's store takes the levels
+ * [KeystorePolicy.SECURE_HARDWARE] takes, and no other policy is in the app.
  *
  * The keys sign only once the device has been unlocked after it starts, as on iOS. The record is
  * in credential-encrypted storage, which Android decrypts only at the first unlock, and every call
@@ -141,8 +145,8 @@ internal constructor(
 
   private fun make(id: String): SigningKey {
     val (ecdsaAlias, seedWrapAlias) = aliases(id)
-    val ecdsa = keystore(GENERATE) { inHardware { ecdsaKeyPair(ecdsaAlias, it) } }
-    val seedWrap = keystore(GENERATE) { inHardware { aesKey(seedWrapAlias, it) } }
+    val ecdsa = keystore(GENERATE) { inHardware(ecdsaAlias) { ecdsaKeyPair(ecdsaAlias, it) } }
+    val seedWrap = keystore(GENERATE) { inHardware(seedWrapAlias) { aesKey(seedWrapAlias, it) } }
     keystore(GENERATE) {
       checkLevel(ecdsa.private, GENERATE)
       checkLevel(seedWrap, GENERATE)
@@ -198,7 +202,10 @@ internal constructor(
     }
   }
 
-  /** Writes [record] under [id], never replacing a file already there. */
+  /**
+   * Writes [record] under [id], never replacing a file already there, and syncs the file and then
+   * the directory, so the record and its name both last.
+   */
   private fun write(id: String, record: ByteArray) {
     try {
       if (!directory.isDirectory && !directory.mkdirs()) throw IOException("no directory")
@@ -209,7 +216,16 @@ internal constructor(
         StandardOpenOption.WRITE,
         StandardOpenOption.SYNC
       )
+      // The platform's file channels refuse a directory, so it is synced through its descriptor.
+      val descriptor = Os.open(directory.path, OsConstants.O_RDONLY, 0)
+      try {
+        Os.fsync(descriptor)
+      } finally {
+        Os.close(descriptor)
+      }
     } catch (failure: IOException) {
+      throw CryptoFailure.Storage(GENERATE, failure)
+    } catch (failure: ErrnoException) {
       throw CryptoFailure.Storage(GENERATE, failure)
     }
   }
@@ -230,13 +246,22 @@ internal constructor(
     }
   }
 
-  /** [make] in StrongBox, or in the trusted execution environment where there is no StrongBox. */
-  private fun <Made> inHardware(make: (strongBox: Boolean) -> Made): Made =
+  /**
+   * [make] in StrongBox, or in the trusted execution environment where StrongBox cannot make it:
+   * where it has none, or fails. Whatever a failed StrongBox left under [alias] is deleted first.
+   * Where the key is made is left to [checkLevel].
+   */
+  private fun <Made> inHardware(alias: String, make: (strongBox: Boolean) -> Made): Made {
     try {
-      make(true)
-    } catch (unavailable: StrongBoxUnavailableException) {
-      make(false)
+      return make(true)
+    } catch (failure: ProviderException) {
+      // StrongBoxUnavailableException among them.
+    } catch (failure: KeyStoreException) {
+      // As a StrongBox that fails may report it.
     }
+    keyStore.deleteEntry(alias)
+    return make(false)
+  }
 
   private fun checkUnlocked(operation: String) {
     val users = appContext.getSystemService(UserManager::class.java)
