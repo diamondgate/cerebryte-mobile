@@ -11,8 +11,8 @@ export interface HandshakeClock {
   now(): number;
   /**
    * Milliseconds on a monotonic clock, from any origin: it never steps, whatever the wall clock
-   * does, and it keeps counting while the device sleeps or the app is suspended (CLOCK_MONOTONIC
-   * on iOS, SystemClock.elapsedRealtime on Android).
+   * does, and it keeps counting while the device sleeps or the app is suspended
+   * (CLOCK_MONOTONIC_RAW on iOS, SystemClock.elapsedRealtime on Android).
    */
   elapsedMilliseconds(): number;
 }

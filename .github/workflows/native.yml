@@ -1,0 +1,129 @@
+name: native
+
+# Check-only: builds the app with the native module for the iOS Simulator and for Android, with no
+# secrets, no signing and no uploads.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  # One group per PR, superseded PR runs cancelled; every main commit gets its own run.
+  group: native-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  EXPO_NO_TELEMETRY: "1"
+
+jobs:
+  # Each job always runs and reports, so it can be a required check; the scope step skips the
+  # build when nothing it reads changed.
+  ios:
+    name: ios
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Decide whether the native build's inputs changed
+        id: scope
+        run: .github/scripts/native-scope.sh
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.scope.outputs.native == 'true'
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install
+        if: steps.scope.outputs.native == 'true'
+        run: .github/scripts/npm-retry.sh ci
+
+      - name: Verify registry signatures
+        if: steps.scope.outputs.native == 'true'
+        run: .github/scripts/npm-retry.sh audit signatures
+
+      - name: Toolchain
+        if: steps.scope.outputs.native == 'true'
+        run: |
+          xcodebuild -version
+          pod --version
+
+      - name: Prebuild
+        if: steps.scope.outputs.native == 'true'
+        working-directory: apps/mobile
+        run: npx expo prebuild -p ios --no-install
+
+      - name: Pod install
+        if: steps.scope.outputs.native == 'true'
+        working-directory: apps/mobile/ios
+        run: '"$GITHUB_WORKSPACE/.github/scripts/network-retry.sh" pod install'
+
+      - name: Build for the iOS Simulator
+        if: steps.scope.outputs.native == 'true'
+        working-directory: apps/mobile/ios
+        run: >
+          xcodebuild build -quiet
+          -workspace Cerebryte.xcworkspace -scheme Cerebryte -configuration Debug
+          -sdk iphonesimulator -destination 'generic/platform=iOS Simulator'
+          -derivedDataPath build ARCHS=arm64 CODE_SIGNING_ALLOWED=NO
+
+  android:
+    name: android
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Decide whether the native build's inputs changed
+        id: scope
+        run: .github/scripts/native-scope.sh
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.scope.outputs.native == 'true'
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install
+        if: steps.scope.outputs.native == 'true'
+        run: .github/scripts/npm-retry.sh ci
+
+      - name: Verify registry signatures
+        if: steps.scope.outputs.native == 'true'
+        run: .github/scripts/npm-retry.sh audit signatures
+
+      # Gradle 9 and the Android Gradle Plugin 9 run on JDK 17, which the runner image ships.
+      - name: Toolchain
+        if: steps.scope.outputs.native == 'true'
+        run: |
+          test -n "${JAVA_HOME_17_X64:-}" && test -n "${ANDROID_HOME:-}"
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          "$JAVA_HOME_17_X64/bin/java" -version
+
+      - name: Prebuild
+        if: steps.scope.outputs.native == 'true'
+        working-directory: apps/mobile
+        run: npx expo prebuild -p android --no-install
+
+      # Prebuild writes the Gradle wrapper; this checks every wrapper JAR in the workspace, those in
+      # node_modules included, against the checksums of Gradle's own releases.
+      - name: Validate the Gradle wrapper
+        if: steps.scope.outputs.native == 'true'
+        uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      - name: Build the debug app for x86_64
+        if: steps.scope.outputs.native == 'true'
+        working-directory: apps/mobile/android
+        run: >
+          "$GITHUB_WORKSPACE/.github/scripts/network-retry.sh"
+          ./gradlew assembleDebug --no-daemon -PreactNativeArchitectures=x86_64

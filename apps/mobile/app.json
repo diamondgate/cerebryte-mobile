@@ -11,6 +11,19 @@
     "android": {
       "package": "com.example.cerebryte"
     },
-    "plugins": ["expo-router"]
+    "plugins": [
+      "expo-router",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "minSdkVersion": 31
+          },
+          "ios": {
+            "deploymentTarget": "26.0"
+          }
+        }
+      ]
+    ]
   }
 }

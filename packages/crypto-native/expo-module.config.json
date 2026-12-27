@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["CerebryteCryptoModule"]
+  },
+  "android": {
+    "modules": ["expo.modules.cerebrytecrypto.CerebryteCryptoModule"]
+  }
+}

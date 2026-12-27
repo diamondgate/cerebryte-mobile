@@ -8,6 +8,7 @@ npm workspaces:
 
 - `packages/core`: pure TypeScript shared by both platforms. It imports nothing from React Native or Expo, and no package at all: its cryptography is all behind an injected `CryptoProvider`. It holds the signed-object, sealed-box and session protocols, and the session client, which opens a session with the coordinator, carries one request at a time and never sends one again on its own. It reaches the coordinator through a `SessionCarrier`: `createDirectHttpCarrier`, over an injected fetch, goes straight to it on the LAN or a VPN. The app supplies the roster through the `SessionRoster` port.
 - `packages/core/test`: test-only helpers, among them a crypto provider over Node's WebCrypto, the session's responder side, and an in-memory coordinator built on it. The core never imports them and does not export them.
+- `packages/crypto-native`: the app's native `CryptoProvider`, an Expo module for iOS and Android over the platform's own cryptography, and the session client's monotonic clock. So far it implements the hashes and random bytes natively; see [its README](packages/crypto-native/README.md).
 - `apps/mobile`: the Expo (React Native) app for iOS and Android. So far it has one placeholder screen.
 - `spec/engine`: protocol test vectors vendored from the engine at a pinned commit; see [spec/engine/README.md](spec/engine/README.md).
 
@@ -31,6 +32,8 @@ npm ci
 In `apps/mobile`, `npm start` starts the Expo development server and `npm run export` bundles the app for iOS and Android without any credentials.
 
 The `ci` GitHub Actions workflow runs all of these checks, plus the export and the engine spec's provenance check (its files match the engine repo at the pinned commit, which is on the engine's `main`), on every pull request and push to `main`. It only checks: it holds no secrets and never deploys, signs or publishes.
+
+The `native` workflow builds the app with the native module for the iOS Simulator and for Android, when a pull request changes something those builds read, and on every push to `main`. It is check-only in the same way.
 
 ## Contributing
 
