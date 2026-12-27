@@ -280,7 +280,7 @@ jobs:
           levels=$(cat "$debug"/*/logcat-expo.modules.cerebrytecrypto.crypto.SigningKeyTest-reportsWhereEachHalfIsHeld.txt | grep -o 'Keystore levels: .*' | head -n 1)
           test -n "$levels"
           echo "::notice title=Android Keystore on the emulator::$levels"
-          test "$tests" -ge 72
+          test "$tests" -ge 74
 
       # The core's own verifier, the test provider over Node's WebCrypto, checks the signatures the
       # signing tests made, which Gradle copied off the emulator.

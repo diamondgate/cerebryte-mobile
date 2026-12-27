@@ -3,7 +3,6 @@ package expo.modules.cerebrytecrypto.crypto
 import android.content.Context
 import android.os.UserManager
 import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
 import java.io.File
@@ -11,7 +10,6 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardOpenOption
 import java.security.Key
-import java.security.KeyFactory
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.KeyStore
@@ -20,7 +18,6 @@ import java.security.PublicKey
 import java.security.spec.ECGenParameterSpec
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
-import javax.crypto.SecretKeyFactory
 
 /**
  * Signing keys stored under their ids, each as two Android Keystore keys and a record file:
@@ -32,7 +29,8 @@ import javax.crypto.SecretKeyFactory
  *
  * Each Keystore key is asked of StrongBox, and of the trusted execution environment where the
  * device has no StrongBox. A key the Keystore holds anywhere else, in software or at a level it
- * does not report, is refused, and no software key is made in its place.
+ * does not report, is refused, and no software key is made in its place. The app's store takes
+ * the levels [KeystorePolicy.SECURE_HARDWARE] takes, and no other policy is in the app.
  *
  * The keys sign only once the device has been unlocked after it starts, as on iOS. The record is
  * in credential-encrypted storage, which Android decrypts only at the first unlock, and every call
@@ -48,13 +46,14 @@ class SigningKeyStore
 internal constructor(
   context: Context,
   /**
-   * Whether a key the Keystore holds in software is taken. Only the instrumentation tests set it,
-   * and only on an emulator, whose Keystore may hold every key in software.
+   * The levels the store takes a key at. The app's store takes those of
+   * [KeystorePolicy.SECURE_HARDWARE]; only the instrumentation tests give another, on an
+   * emulator. A key reports the level its Keystore keys are at whichever policy took it.
    */
-  private val takesSoftware: Boolean
+  private val policy: KeystorePolicy
 ) {
   /** The app's store, which refuses any key the Keystore does not hold in secure hardware. */
-  constructor(context: Context) : this(context, takesSoftware = false)
+  constructor(context: Context) : this(context, KeystorePolicy.SECURE_HARDWARE)
 
   private val appContext = context.applicationContext
   private val directory = File(appContext.noBackupFilesDir, DIRECTORY)
@@ -104,11 +103,8 @@ internal constructor(
         if (ecdsaKey == null || seedWrapKey == null || certificate == null) {
           throw CryptoFailure.KeystoreKeyMissing(LOAD)
         }
-        val protection =
-          SigningKeyProtection(
-            ecdsa = checkedLevel(ecdsaKey, LOAD),
-            seedWrap = checkedLevel(seedWrapKey, LOAD)
-          )
+        checkLevel(ecdsaKey, LOAD)
+        checkLevel(seedWrapKey, LOAD)
         val point = ecdsaPoint(certificate.publicKey) ?: throw CryptoFailure.Unrecognized(LOAD)
         val mldsaPublicKey = ByteArray(CompositeSignature.MLDSA_PUBLIC_KEY_SIZE)
         val seed = parts.seed.open(seedWrapKey, id, LOAD)
@@ -122,7 +118,7 @@ internal constructor(
         if (!derived || !publicKey.contentEquals(parts.publicKey)) {
           throw CryptoFailure.Unrecognized(LOAD)
         }
-        SigningKey(id, publicKey, protection, ecdsaKey, seedWrapKey, parts.seed)
+        SigningKey(id, publicKey, ecdsaKey, seedWrapKey, parts.seed)
       }
     }
 
@@ -145,15 +141,12 @@ internal constructor(
 
   private fun make(id: String): SigningKey {
     val (ecdsaAlias, seedWrapAlias) = aliases(id)
-    val ecdsa = keystore(GENERATE) { inHardware { ecdsaKeyPair(ecdsaAlias, strongBox = it) } }
-    val seedWrap = keystore(GENERATE) { inHardware { aesKey(seedWrapAlias, strongBox = it) } }
-    val protection =
-      keystore(GENERATE) {
-        SigningKeyProtection(
-          ecdsa = checkedLevel(ecdsa.private, GENERATE),
-          seedWrap = checkedLevel(seedWrap, GENERATE)
-        )
-      }
+    val ecdsa = keystore(GENERATE) { inHardware { ecdsaKeyPair(ecdsaAlias, it) } }
+    val seedWrap = keystore(GENERATE) { inHardware { aesKey(seedWrapAlias, it) } }
+    keystore(GENERATE) {
+      checkLevel(ecdsa.private, GENERATE)
+      checkLevel(seedWrap, GENERATE)
+    }
     val point =
       ecdsaPoint(ecdsa.public)
         ?: throw CryptoFailure.Keystore(GENERATE, IllegalStateException("not a P-256 key"))
@@ -172,7 +165,7 @@ internal constructor(
     // Only a key whose public key `verify` takes is a key at all.
     if (!CompositeSignature.checkPublicKey(publicKey)) throw CryptoFailure.Refused(GENERATE)
     write(id, SigningKeyRecord.encode(publicKey, wrapped))
-    return SigningKey(id, publicKey, protection, ecdsa.private, seedWrap, wrapped)
+    return keystore(GENERATE) { SigningKey(id, publicKey, ecdsa.private, seedWrap, wrapped) }
   }
 
   /** Deletes both Keystore keys of [id] and its record, trying each; throws the first failure. */
@@ -223,17 +216,27 @@ internal constructor(
 
   private fun recordFile(id: String) = File(directory, id)
 
-  /** Where the Keystore holds [key], refused unless it is secure hardware this store takes. */
-  private fun checkedLevel(key: Key, operation: String): KeystoreLevel {
-    val level = levelOf(key)
-    if (level == null || (level == KeystoreLevel.SOFTWARE && !takesSoftware)) {
+  /**
+   * Refuses [key] unless the Keystore says where it holds it, at a level the store's policy takes.
+   * A key whose level is unknown is refused whatever the policy.
+   */
+  private fun checkLevel(key: Key, operation: String) {
+    val level = keystoreLevel(key)
+    if (level == null || !policy.takes(level)) {
       throw CryptoFailure.HardwareUnavailable(
         "$operation: the Android Keystore holds the key in neither StrongBox nor a trusted " +
           "execution environment, and no software key is made in its place"
       )
     }
-    return level
   }
+
+  /** [make] in StrongBox, or in the trusted execution environment where there is no StrongBox. */
+  private fun <Made> inHardware(make: (strongBox: Boolean) -> Made): Made =
+    try {
+      make(true)
+    } catch (unavailable: StrongBoxUnavailableException) {
+      make(false)
+    }
 
   private fun checkUnlocked(operation: String) {
     val users = appContext.getSystemService(UserManager::class.java)
@@ -269,23 +272,6 @@ internal constructor(
       }
     }
 
-    /** Where the Keystore holds [key], or null where it does not say. */
-    fun levelOf(key: Key): KeystoreLevel? {
-      val info =
-        if (key is SecretKey) {
-          SecretKeyFactory.getInstance(key.algorithm, PROVIDER).getKeySpec(key, KeyInfo::class.java)
-            as KeyInfo
-        } else {
-          KeyFactory.getInstance(key.algorithm, PROVIDER).getKeySpec(key, KeyInfo::class.java)
-        }
-      return when (info.securityLevel) {
-        KeyProperties.SECURITY_LEVEL_STRONGBOX -> KeystoreLevel.STRONGBOX
-        KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT -> KeystoreLevel.TRUSTED_ENVIRONMENT
-        KeyProperties.SECURITY_LEVEL_SOFTWARE -> KeystoreLevel.SOFTWARE
-        else -> null
-      }
-    }
-
     /** The uncompressed point of a P-256 public key, or null for any other key. */
     fun ecdsaPoint(key: PublicKey): ByteArray? {
       val encoded = key.encoded ?: return null
@@ -298,14 +284,6 @@ internal constructor(
       }
       return encoded.copyOfRange(prefix, encoded.size)
     }
-
-    /** [make] in StrongBox, or in the trusted execution environment where there is no StrongBox. */
-    private inline fun <Made> inHardware(make: (strongBox: Boolean) -> Made): Made =
-      try {
-        make(true)
-      } catch (unavailable: StrongBoxUnavailableException) {
-        make(false)
-      }
 
     private fun ecdsaKeyPair(alias: String, strongBox: Boolean): KeyPair {
       val spec =
@@ -334,6 +312,18 @@ internal constructor(
       return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, PROVIDER)
         .apply { init(spec) }
         .generateKey()
+    }
+  }
+}
+
+/** Which levels of the Android Keystore a [SigningKeyStore] takes keys at. */
+internal fun interface KeystorePolicy {
+  fun takes(level: KeystoreLevel): Boolean
+
+  companion object {
+    /** The app's: StrongBox and the trusted execution environment, never software. */
+    val SECURE_HARDWARE = KeystorePolicy {
+      it == KeystoreLevel.STRONGBOX || it == KeystoreLevel.TRUSTED_ENVIRONMENT
     }
   }
 }

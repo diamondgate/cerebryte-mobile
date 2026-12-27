@@ -3,6 +3,7 @@ package expo.modules.cerebrytecrypto.crypto
 import android.security.keystore.KeyProperties
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.File
+import java.security.PrivateKey
 import javax.crypto.SecretKey
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -261,6 +262,38 @@ class SigningKeyStoreTest {
       assertFalse(KeystoreLevel.SOFTWARE in listOf(key.protection.ecdsa, key.protection.seedWrap))
       assertEquals(mapOf("mldsa" to "software", "ecdsa" to "hardware"), key.protection.report)
     }
+  }
+
+  @Test
+  fun theAppsPolicyTakesStrongBoxAndTheTrustedEnvironmentAlone() {
+    val levels = listOf(KeystoreLevel.STRONGBOX, KeystoreLevel.TRUSTED_ENVIRONMENT)
+    for (level in KeystoreLevel.entries) {
+      assertEquals("$level", level in levels, KeystorePolicy.SECURE_HARDWARE.takes(level))
+    }
+  }
+
+  /**
+   * A key reads its protection from its Keystore keys, so one made outside the store reports no
+   * stronger level than they are at; and one given a public key not its own signs nothing.
+   */
+  @Test
+  fun aKeyReportsItsKeystoreKeysLevelWhoeverMakesIt() {
+    val stored = keys.generate()
+    val keyStore = TestSigningKeys.keyStore()
+    val (ecdsaAlias, seedWrapAlias) = SigningKeyStore.aliases(stored.id)
+    val ecdsa = keyStore.getKey(ecdsaAlias, null) as PrivateKey
+    val seedWrap = keyStore.getKey(seedWrapAlias, null) as SecretKey
+    val seed = SigningKeyRecord.parse(keys.recordFile(stored.id).readBytes())!!.seed
+    val made = SigningKey(stored.id, stored.publicKey, ecdsa, seedWrap, seed)
+    assertEquals(stored.protection, made.protection)
+    assertEquals(keystoreLevel(ecdsa), made.protection.ecdsa)
+    assertEquals(keystoreLevel(seedWrap), made.protection.seedWrap)
+    assertTrue(verify(made.sign(message, context), stored))
+
+    val otherPublicKey = keys.generate().publicKey
+    val mismatched = SigningKey(stored.id, otherPublicKey, ecdsa, seedWrap, seed)
+    val failure = assertThrows("another public key") { mismatched.sign(message, context) }
+    assertTrue("${failure::class.simpleName}", failure is CryptoFailure.Refused)
   }
 
   @Test

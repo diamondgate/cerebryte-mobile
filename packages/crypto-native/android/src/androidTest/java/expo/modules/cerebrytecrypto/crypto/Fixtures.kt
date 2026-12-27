@@ -45,12 +45,13 @@ object Fixtures {
  * A signing key store in the test APK's own storage and Keystore, which deletes, once the test is
  * done, every key the test made through it or named with [track]. On a device it is the app's
  * store, which takes only keys in secure hardware. On an emulator, whose Keystore may hold every
- * key in software, it takes those too, so the signing code is tested there; SigningKeyTest
- * reports which the emulator had.
+ * key in software, it takes those too, through a policy only the tests have, so the signing code
+ * is tested there; SigningKeyTest reports which the emulator had.
  */
 class TestSigningKeys {
   val context: Context = InstrumentationRegistry.getInstrumentation().targetContext
-  val store = SigningKeyStore(context, takesSoftware = ON_EMULATOR)
+  val store =
+    if (ON_EMULATOR) SigningKeyStore(context, EVERY_LEVEL) else SigningKeyStore(context)
   private val ids = mutableListOf<String>()
 
   fun generate(): SigningKey = store.generate().also { ids += it.id }
@@ -70,6 +71,9 @@ class TestSigningKeys {
   companion object {
     /** Whether the tests run on the Android emulator, whose hardware is "ranchu". */
     val ON_EMULATOR = Build.HARDWARE == "ranchu" || Build.HARDWARE == "goldfish"
+
+    /** Every level the Keystore names, software included: for an emulator's store alone. */
+    private val EVERY_LEVEL = KeystorePolicy { true }
 
     fun freshId(): String =
       SecureRandomBytes.bytes(16.0).joinToString("") {
