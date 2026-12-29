@@ -27,9 +27,12 @@ import {
   strictJsonBodyReasons,
 } from '../protocol/strict-json';
 import { frameRejectionReasons, SESSION_ID_LENGTH } from './frame';
-import type { SessionRosterSnapshot } from './roster-port';
+import type { ResponderPermission, SessionRosterSnapshot } from './roster-port';
 
-/** The audience of a hello and a finish; an accept is addressed to the initiator's roster id. */
+/**
+ * The audience of a hello and a finish in a session with the coordinator; a routed session's is its
+ * responder's roster id (ResponderService). An accept is addressed to the initiator's roster id.
+ */
 export const HANDSHAKE_AUDIENCE = 'coordinator';
 /** The longest each handshake message may live, in seconds, and the lifetime each is signed with. */
 export const HANDSHAKE_LIFETIME = 120n;
@@ -52,8 +55,18 @@ export const sessionRejectionReasons = [
   ...strictJsonBodyReasons,
   /** The hello names another responder, or the accept is signed by another than the one named. */
   'responder_mismatch',
-  /** The accept's signer does not hold node.route in the initiator's roster now. */
+  /**
+   * The accept's signer does not hold node.route in the initiator's roster now, for a session with
+   * the coordinator.
+   */
   'responder_not_routing',
+  /**
+   * The accept's signer does not hold the serving permission of the service the initiator opened,
+   * node.model.serve for model, in the initiator's roster now. An initiator also refuses to open a
+   * routed service with a responder whose roster id is coordinator, before signing a hello: that
+   * hello's audience would be the coordinator's own.
+   */
+  'responder_not_serving',
   /** The finish is signed by another than the hello's signer. */
   'initiator_mismatch',
   /** The accept carries another suite than the hello. */
@@ -73,6 +86,44 @@ export const sessionRejectionReasons = [
 ] as const;
 
 export type SessionRejectionReason = (typeof sessionRejectionReasons)[number];
+
+/**
+ * The services a session is opened with (session.md, "Routed sessions"), as the engine's
+ * ResponderService. Nothing on the wire names one: it chooses the audience of the hello and the
+ * finish, and the permission the initiator requires of the accept's signer.
+ */
+export const responderServices = ['coordinator', 'model'] as const;
+
+export type ResponderService = (typeof responderServices)[number];
+
+const SERVICES = {
+  /** The coordinator's own sessions: audience coordinator, and a responder holding node.route. */
+  coordinator: { permission: 'node.route', notHeld: 'responder_not_routing' },
+  /** A model gateway's: audience its roster id, and a responder holding node.model.serve. */
+  model: { permission: 'node.model.serve', notHeld: 'responder_not_serving' },
+} as const satisfies Record<
+  ResponderService,
+  { permission: ResponderPermission; notHeld: SessionRejectionReason }
+>;
+
+export function isResponderService(value: unknown): value is ResponderService {
+  return responderServices.some((service) => service === value);
+}
+
+/** What the initiator requires the responder of `service` to hold. */
+export function servicePermission(service: ResponderService): ResponderPermission {
+  return SERVICES[service].permission;
+}
+
+/** The refusal of an accept whose signer does not hold servicePermission(service). */
+export function serviceNotHeld(service: ResponderService): SessionRejectionReason {
+  return SERVICES[service].notHeld;
+}
+
+/** The audience of a hello and a finish of `service` for `responder`. */
+export function serviceAudience(service: ResponderService, responder: string): string {
+  return service === 'coordinator' ? HANDSHAKE_AUDIENCE : responder;
+}
 
 export class SessionRejection extends Error {
   readonly reason: SessionRejectionReason;

@@ -57,21 +57,25 @@ function canonical(value: unknown): string {
 const live = (expires: number | undefined, now: bigint) =>
   expires === undefined || now <= BigInt(expires);
 
-/** A snapshot of `document`: node.route as session.md states it, with no condition and no scope. */
+/**
+ * A snapshot of `document`: node.route and node.model.serve as session.md states them, with no
+ * condition and no scope.
+ */
 export function snapshotOf(
   document: RosterDocument,
   options: { highestEpochSeen?: bigint; acceptedUnderDevelopmentKey?: boolean } = {},
 ): SessionRosterSnapshot {
   const identities = new Map(document.identities.map((identity) => [identity.id, identity]));
-  const routingRoles = new Set(
-    document.roles
-      .filter((role) =>
-        role.grants.some(
-          (grant) => grant.permission === 'node.route' && grant.condition === 'none',
-        ),
-      )
-      .map((role) => role.name),
-  );
+  const granting = (permission: string) =>
+    new Set(
+      document.roles
+        .filter((role) =>
+          role.grants.some(
+            (grant) => grant.permission === permission && grant.condition === 'none',
+          ),
+        )
+        .map((role) => role.name),
+    );
   const signers = new SignerDirectory({
     rosterVersion: BigInt(document.version),
     acceptedUnderDevelopmentKey: options.acceptedUnderDevelopmentKey ?? false,
@@ -95,16 +99,15 @@ export function snapshotOf(
     minimumSuite: document.minimum_suite,
     epoch: BigInt(document.epoch),
     highestEpochSeen: options.highestEpochSeen ?? BigInt(document.epoch),
-    holdsNodeRoute(id, now) {
+    holds(permission, id, now) {
       const identity = identities.get(id);
+      const roles = granting(permission);
       return (
         identity !== undefined &&
         identity.kind === 'node' &&
         identity.status === 'active' &&
         live(identity.expires, now) &&
-        identity.bindings.some(
-          (binding) => routingRoles.has(binding.role) && live(binding.expires, now),
-        )
+        identity.bindings.some((binding) => roles.has(binding.role) && live(binding.expires, now))
       );
     },
     entryKey(id) {
@@ -123,17 +126,18 @@ function documentOf(body: Uint8Array): RosterDocument {
 }
 
 /**
- * The session vectors' rosters, in order, each read from its signed object; the last, both
- * parties' roster, as a snapshot accepted under development trust. Throws unless the second chains
- * to the first by its content hash.
+ * The session vectors' rosters, in order, then `extra` if given, as a case's roster is accepted
+ * after the file's; each read from its signed object; the last, both parties' roster, as a
+ * snapshot accepted under development trust. Throws unless each chains to the one before it by its
+ * content hash.
  */
-export async function vectorRoster(): Promise<{
+export async function vectorRoster(extra?: string): Promise<{
   names: string[];
   documents: RosterDocument[];
   snapshot: SessionRosterSnapshot;
 }> {
   const objects: Record<string, string> = vector.objects;
-  const names = vector.rosters;
+  const names = extra === undefined ? vector.rosters : [...vector.rosters, extra];
   const parsed = names.map((name) => parseSignedObject(bytes(objects[name] ?? '')));
   const documents = parsed.map((object) => documentOf(object.body));
   for (let index = 1; index < parsed.length; index++) {
@@ -158,7 +162,8 @@ export interface ThrowawayRoster {
 
 /**
  * A roster of throwaway keys: `phone`, a client device; `coordinator-1`, a node holding node.route;
- * and `mac-1`, a node without it. Keys are generated per run and never leave it.
+ * `mac-1`, a node holding neither node.route nor node.model.serve; and `gateway-1`, a model
+ * gateway, a node holding node.model.serve alone. Keys are generated per run and never leave it.
  */
 export async function throwawayRoster(): Promise<ThrowawayRoster> {
   const keys = new Map<string, CompositeKey>();
@@ -184,11 +189,16 @@ export async function throwawayRoster(): Promise<ThrowawayRoster> {
         { name: 'coordinator', grants: [{ permission: 'node.route', condition: 'none' }] },
         { name: 'worker', grants: [{ permission: 'node.heartbeat', condition: 'none' }] },
         { name: 'client', grants: [{ permission: 'jobs.submit', condition: 'none' }] },
+        {
+          name: 'model-gateway',
+          grants: [{ permission: 'node.model.serve', condition: 'none' }],
+        },
       ],
       identities: [
         await identity('phone', 'client-device', ['client']),
         await identity('coordinator-1', 'node', ['coordinator']),
         await identity('mac-1', 'node', ['worker']),
+        await identity('gateway-1', 'node', ['model-gateway']),
       ],
     },
   };

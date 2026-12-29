@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import vector from '../../../../spec/engine/session.json' with { type: 'json' };
-import { concatBytes, fromBase64Strict, fromHex, toHex } from '../bytes';
+import { concatBytes, equalBytes, fromBase64Strict, fromHex, toHex } from '../bytes';
 import type { HpkeSenderContext } from '../crypto/provider';
 import { contentHash, parseSignedObject } from '../protocol/signed-object';
 import {
@@ -17,12 +17,16 @@ import { vectorProvider } from '../../test/vector-provider';
 import { InitiatorSession, ResponderSession, SessionFrameError } from './channel';
 import { openFrame, parseFrame } from './frame';
 import {
+  ACCEPT_BODY,
   FINISH_BODY,
   decodeHandshakeBody,
-  HANDSHAKE_AUDIENCE,
   HandshakeVerifier,
   i2rInfo,
+  isResponderService,
+  type ResponderService,
+  serviceAudience,
   SessionRejection,
+  sessionIdOf,
 } from './handshake';
 import { SessionInitiator } from './initiator';
 import type { SessionRosterSnapshot } from './roster-port';
@@ -89,14 +93,57 @@ interface Step {
   /** On an accepted accept: the maximum age it states, absent when it states none. */
   max_age_seconds?: number;
 }
+/** The optional members, read only through optional(), as each is JSON of no known type. */
 interface Case {
   name: string;
   side: string;
-  /** An accept case's hello, when not the handshake's. */
-  hello?: string;
+  /** An accept or finish case's hello, when not the handshake's. */
+  hello?: unknown;
+  /** A finish case's accept, when not the handshake's; it was made with Kr too. */
+  accept?: unknown;
+  /** A hello case's responder, the roster id that checks its steps, when not the file's. */
+  responder?: unknown;
+  /** The service the steps are checked for: coordinator when absent. */
+  service?: unknown;
+  /** A roster accepted after the file's, which is then both parties' roster for the case. */
+  roster?: unknown;
   steps: Step[];
 }
 const cases = vector.cases as unknown as Case[];
+
+type OptionalMember = 'hello' | 'accept' | 'responder' | 'service' | 'roster';
+
+/** A case member that is a string or absent, as the engine decodes one: null is absent. */
+function optional(vectorCase: Case, member: OptionalMember): string | undefined {
+  const value = vectorCase[member];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string') throw new Error(`${vectorCase.name}: ${member} is no string`);
+  return value;
+}
+
+/**
+ * The service a case names, as the engine's checkedService. Only hello, accept and finish cases
+ * name one or a roster, a hello case alone a responder and a finish case alone an accept: a case
+ * naming what its side does not read is refused, so it cannot seem to check what it does not.
+ */
+function checkedService(vectorCase: Case): ResponderService {
+  const { name, side } = vectorCase;
+  const exchange = side === 'requests' || side === 'responses';
+  const unread = [
+    ['service', optional(vectorCase, 'service') !== undefined && exchange],
+    ['roster', optional(vectorCase, 'roster') !== undefined && exchange],
+    ['responder', optional(vectorCase, 'responder') !== undefined && side !== 'hello'],
+    ['accept', optional(vectorCase, 'accept') !== undefined && side !== 'finish'],
+  ]
+    .filter(([, named]) => named)
+    .map(([member]) => member);
+  if (unread.length > 0) throw new Error(`${name}: ${side} case names ${unread.join(', ')}`);
+  const service = optional(vectorCase, 'service');
+  if (service === undefined) return 'coordinator';
+  if (!isResponderService(service)) throw new Error(`${name}: no service ${service}`);
+  return service;
+}
+
 const requestCases = cases.filter((c) => c.side === 'requests');
 const responseCases = cases.filter((c) => c.side === 'responses');
 const acceptCases = cases.filter((c) => c.side === 'accept');
@@ -105,6 +152,8 @@ const finishCases = cases.filter((c) => c.side === 'finish');
 
 const ranCases = new Set<string>();
 const usedObjects = new Set<string>();
+/** The accept cases whose accepted step's finish the test opened with Kr and checked. */
+const finishesOpened = new Set<string>();
 
 /**
  * A second context for the direction a session opens, set up from the same key, encapsulation and
@@ -199,6 +248,7 @@ const responseOf = (fields: VectorResponse): SessionResponse => ({
 // As the engine's SessionVectorTests: each case's steps given in order to a fresh session.
 describe('session vectors, requests side', () => {
   it.each(requestCases.map((c) => [c.name, c] as const))('%s', async (name, vectorCase) => {
+    expect(checkedService(vectorCase)).toBe('coordinator');
     const { session: responder, plaintext } = await vectorResponder();
     for (const step of vectorCase.steps) {
       const result = await outcome(responder.open(object(step.object)));
@@ -223,6 +273,7 @@ describe('session vectors, requests side', () => {
 
 describe('session vectors, responses side', () => {
   it.each(responseCases.map((c) => [c.name, c] as const))('%s', async (name, vectorCase) => {
+    expect(checkedService(vectorCase)).toBe('coordinator');
     const { session: initiator, plaintext } = await vectorInitiator();
     let inFlight = false;
     for (const step of vectorCase.steps) {
@@ -263,46 +314,73 @@ async function rejection<T>(promise: Promise<T>): Promise<T | string> {
 /** The vectors' clock: every step is checked at `now`. */
 const vectorClock = () => new ManualClock(BigInt(vector.now));
 
-let roster: SessionRosterSnapshot;
+/** Both parties' roster for each roster a case names, and for none: the file's rosters alone. */
+const rosters = new Map<string | undefined, SessionRosterSnapshot>();
 /** No identity key is in the vectors, so the finish and the accepts are signed with throwaways. */
 let throwawayInitiatorKey: CompositeKey;
 let throwawayResponderKey: CompositeKey;
 beforeAll(async () => {
-  const rosters = await vectorRoster();
-  roster = rosters.snapshot;
-  for (const name of rosters.names) usedObjects.add(name);
   throwawayInitiatorKey = await compositeKey();
   throwawayResponderKey = await compositeKey();
 });
 
-/**
- * The initiator that sent `helloName`, with Ki from ki_seed. The responder is the one the hello
- * names, read here with JSON.parse; the initiator checks the accept under the vectors' roster.
- */
-async function vectorHandshake(helloName: string) {
-  const hello = object(helloName);
-  usedObjects.add(helloName);
-  const { responder } = JSON.parse(String.fromCharCode(...parseSignedObject(hello).body)) as {
+/** Both parties' roster for `vectorCase`: the file's rosters, then the one it names, if any. */
+async function rosterOf(vectorCase: Case): Promise<SessionRosterSnapshot> {
+  const extra = optional(vectorCase, 'roster');
+  const held = rosters.get(extra);
+  if (held) return held;
+  const read = await vectorRoster(extra);
+  for (const name of read.names) usedObjects.add(name);
+  rosters.set(extra, read.snapshot);
+  return read.snapshot;
+}
+
+/** The responder a hello names, read here with JSON.parse. */
+function responderNamed(hello: Uint8Array): string {
+  const body = JSON.parse(String.fromCharCode(...parseSignedObject(hello).body)) as {
     responder: string;
   };
+  return body.responder;
+}
+
+/** The session id of the hello `helloName`: the handshake's as the vectors give it, or its own. */
+async function sessionIdOfHello(helloName: string): Promise<string> {
+  if (helloName === handshake.hello) return handshake.session_id;
+  return toHex(
+    sessionIdOf(await contentHash(vectorProvider, parseSignedObject(object(helloName)))),
+  );
+}
+
+/**
+ * The initiator that sent `helloName` for `service`, with Ki from ki_seed. The responder is the one
+ * the hello names; the initiator checks the accept under `roster`.
+ */
+async function vectorHandshake(
+  helloName: string,
+  service: ResponderService,
+  roster: SessionRosterSnapshot,
+) {
+  const hello = object(helloName);
+  usedObjects.add(helloName);
   const ki = await vectorProvider.decapsulationKeyFromSeed(bytes(vector.ki_seed));
   return SessionInitiator.fromSignedHello(hello, ki, {
     crypto: vectorProvider,
     identity: { id: vector.initiator, key: throwawayInitiatorKey.handle },
-    responder,
+    responder: responderNamed(hello),
+    service,
     roster,
     clock: new SessionClock(BigInt(vector.now)),
   });
 }
 
 /**
- * The finish the initiator sealed for the handshake's accept, opened with Kr from kr_seed under
+ * The finish the initiator sealed for an accept made with Kr, opened with Kr from kr_seed under
  * that accept's i2r info, and the transcript hash recomputed from the frame's own encapsulation.
  */
-async function openOwnFinish(frame: Uint8Array, accept: Uint8Array) {
+async function openOwnFinish(frame: Uint8Array, hello: Uint8Array, accept: Uint8Array) {
   const finish = parseFrame(frame);
   if (!finish.encapsulation) throw new Error('the finish has no encapsulation');
-  const helloHash = fromHex(handshake.hello_hash);
+  const helloHash = await contentHash(vectorProvider, parseSignedObject(hello));
   const acceptHash = await contentHash(vectorProvider, parseSignedObject(accept));
   const { privateKey } = await vectorProvider.decapsulationKeyFromSeed(bytes(vector.kr_seed));
   const recipient = await vectorProvider.setupRecipient(
@@ -319,7 +397,11 @@ async function openOwnFinish(frame: Uint8Array, accept: Uint8Array) {
 
 describe('session vectors, accept side', () => {
   it.each(acceptCases.map((c) => [c.name, c] as const))('%s', async (name, vectorCase) => {
-    const initiator = await vectorHandshake(vectorCase.hello ?? handshake.hello);
+    const service = checkedService(vectorCase);
+    const helloName = optional(vectorCase, 'hello') ?? handshake.hello;
+    const initiator = await vectorHandshake(helloName, service, await rosterOf(vectorCase));
+    const sessionId = await sessionIdOfHello(helloName);
+    const { publicKey: kr } = await vectorProvider.decapsulationKeyFromSeed(bytes(vector.kr_seed));
     for (const step of vectorCase.steps) {
       const accept = object(step.object);
       usedObjects.add(step.object);
@@ -329,25 +411,33 @@ describe('session vectors, accept side', () => {
         continue;
       }
       if (typeof result === 'string') throw new Error(`${name}: refused as ${result}`);
-      expect(toHex(result.session.sessionId)).toBe(handshake.session_id);
+      expect(toHex(result.session.sessionId)).toBe(sessionId);
       expect(result.acceptedUnderDevelopmentKey).toBe(true);
       expect(result.maxAgeSeconds).toBe(step.max_age_seconds ?? null);
       const finish = parseFrame(result.finish);
-      expect(finish.header).toEqual({ type: 'finish', sessionId: SESSION, counter: 0 });
-      if (step.object === handshake.accept) {
-        // Only the handshake's accept carries the Kr of kr_seed. The finish opens under it in the
-        // i2r context, and holds the initiator's finish of this transcript, to the coordinator.
-        const { signed, expected, acceptHash } = await openOwnFinish(result.finish, accept);
-        expect(toHex(acceptHash)).toBe(handshake.accept_hash);
+      expect(finish.header).toEqual({ type: 'finish', sessionId: fromHex(sessionId), counter: 0 });
+      const acceptKey = decodeHandshakeBody(parseSignedObject(accept).body, ACCEPT_BODY).public_key;
+      if (equalBytes(acceptKey, kr)) {
+        // An accept made with the Kr of kr_seed, as the handshake's and the routed one are. The
+        // finish opens under it in the i2r context, and holds the initiator's finish of this
+        // transcript, addressed to the hello's audience: coordinator, or a routed responder's id.
+        const hello = object(helloName);
+        const { signed, expected, acceptHash } = await openOwnFinish(result.finish, hello, accept);
+        if (step.object === handshake.accept) {
+          expect(toHex(acceptHash)).toBe(handshake.accept_hash);
+        }
         expect(signed.header).toMatchObject({
           objectType: 'session-finish',
           signer: { kind: 'roster-key', id: vector.initiator },
           presenceSigner: null,
-          audience: 'coordinator',
+          audience: parseSignedObject(hello).header.audience,
           issuedAt: BigInt(vector.now),
           expiresAt: BigInt(vector.now) + 120n,
         });
         expect(decodeHandshakeBody(signed.body, FINISH_BODY).transcript_hash).toEqual(expected);
+        finishesOpened.add(name);
+      }
+      if (step.object === handshake.accept) {
         // The r2i context opens the responder's first response.
         await result.session.seal(REQUEST);
         expect(await outcome(result.session.open(object('response-1')))).toMatchObject({
@@ -376,11 +466,16 @@ describe('session vectors, accept side', () => {
 
 describe('session vectors, hello side', () => {
   it.each(helloCases.map((c) => [c.name, c] as const))('%s', async (name, vectorCase) => {
+    const service = checkedService(vectorCase);
     // A replay store of the case's own.
     const responder = new SessionResponder({
       crypto: vectorProvider,
-      identity: { id: vector.responder, key: throwawayResponderKey.handle },
-      roster,
+      identity: {
+        id: optional(vectorCase, 'responder') ?? vector.responder,
+        key: throwawayResponderKey.handle,
+      },
+      service,
+      roster: await rosterOf(vectorCase),
       clock: vectorClock(),
       replayStore: new MemoryReplayStore(),
     });
@@ -390,7 +485,7 @@ describe('session vectors, hello side', () => {
       if (step.expect === 'accepted') {
         if (typeof result === 'string') throw new Error(`${name}: refused as ${result}`);
         expect(result.initiator).toBe(vector.initiator);
-        expect(toHex(result.sessionId)).toBe(handshake.session_id);
+        expect(toHex(result.sessionId)).toBe(await sessionIdOfHello(step.object));
       } else {
         expect(result).toBe(step.expect);
       }
@@ -400,34 +495,49 @@ describe('session vectors, hello side', () => {
 });
 
 /**
- * The responder's pending session of the handshake's hello and accept, holding Kr from kr_seed.
- * Its own accept's r2i context is not in the vectors, so it answers in a throwaway one.
+ * The responder's pending session of `helloName` and `acceptName` for `service`, holding Kr from
+ * kr_seed, which checks the finish under `roster` to the hello's audience for its service. Its own
+ * accept's r2i context is not in the vectors, so it answers in a throwaway one.
  */
-async function vectorPending(): Promise<PendingSession> {
-  usedObjects.add(handshake.hello);
-  usedObjects.add(handshake.accept);
+async function vectorPending(
+  helloName: string,
+  acceptName: string,
+  service: ResponderService,
+  roster: SessionRosterSnapshot,
+): Promise<PendingSession> {
+  usedObjects.add(helloName);
+  usedObjects.add(acceptName);
+  const hello = object(helloName);
+  const helloHash = await contentHash(vectorProvider, parseSignedObject(hello));
+  const audience = serviceAudience(service, responderNamed(hello));
   return new PendingSession({
     crypto: vectorProvider,
-    verifier: new HandshakeVerifier(vectorProvider, roster, vectorClock(), HANDSHAKE_AUDIENCE),
-    accept: object(handshake.accept),
-    sessionId: SESSION,
+    verifier: new HandshakeVerifier(vectorProvider, roster, vectorClock(), audience),
+    accept: object(acceptName),
+    sessionId: sessionIdOf(helloHash),
     initiator: vector.initiator,
     kr: await vectorProvider.decapsulationKeyFromSeed(bytes(vector.kr_seed)),
     sender: await throwawaySender(fromHex(handshake.r2i_info)),
-    helloHash: fromHex(handshake.hello_hash),
-    acceptHash: fromHex(handshake.accept_hash),
+    helloHash,
+    acceptHash: await contentHash(vectorProvider, parseSignedObject(object(acceptName))),
   });
 }
 
 describe('session vectors, finish side', () => {
   it.each(finishCases.map((c) => [c.name, c] as const))('%s', async (name, vectorCase) => {
-    const pending = await vectorPending();
+    const service = checkedService(vectorCase);
+    const helloName = optional(vectorCase, 'hello') ?? handshake.hello;
+    const acceptName = optional(vectorCase, 'accept') ?? handshake.accept;
+    const pending = await vectorPending(helloName, acceptName, service, await rosterOf(vectorCase));
     for (const step of vectorCase.steps) {
       const result = await rejection(pending.finish(object(step.object)));
       usedObjects.add(step.object);
       if (step.expect === 'opened') {
         if (typeof result === 'string') throw new Error(`${name}: refused as ${result}`);
         expect(result.end).toBeNull();
+        expect(toHex(result.sessionId)).toBe(await sessionIdOfHello(helloName));
+        // The vectors hold request frames of the handshake's session alone.
+        if (helloName !== handshake.hello || acceptName !== handshake.accept) continue;
         // Open: the initiator's first request, frame 1, opens next.
         expect(await outcome(result.open(object('request-1')))).toMatchObject({
           kind: 'request',
@@ -442,16 +552,61 @@ describe('session vectors, finish side', () => {
 
 describe('session vectors, coverage', () => {
   it('ran every case of the file, and used every object it holds', () => {
-    expect(helloCases).toHaveLength(13);
-    expect(acceptCases).toHaveLength(35);
-    expect(finishCases).toHaveLength(14);
+    expect(helloCases).toHaveLength(20);
+    expect(acceptCases).toHaveLength(40);
+    expect(finishCases).toHaveLength(17);
     expect(requestCases).toHaveLength(17);
     expect(responseCases).toHaveLength(12);
-    expect(cases).toHaveLength(91);
+    expect(cases).toHaveLength(106);
     expect(ranCases).toEqual(new Set(cases.map((c) => c.name)));
-    expect(ranCases.size).toBe(91);
+    expect(ranCases.size).toBe(106);
     expect(usedObjects).toEqual(new Set(Object.keys(objects)));
-    expect(usedObjects.size).toBe(87);
+    expect(usedObjects.size).toBe(101);
+  });
+
+  it("opened the initiator's finish for the handshake's accept and the routed one", () => {
+    expect(finishesOpened).toEqual(new Set(['accept', 'accept-after-an-accept', 'routed-accept']));
+    expect(parseSignedObject(object('routed-hello')).header.audience).toBe('linux-1');
+  });
+
+  it('refuses a case that names what its side does not read, as the engine does', () => {
+    const refused: Case[] = [
+      { name: 'a', side: 'requests', service: 'model', steps: [] },
+      { name: 'b', side: 'responses', service: 'coordinator', steps: [] },
+      { name: 'c', side: 'accept', responder: 'linux-1', steps: [] },
+      { name: 'd', side: 'finish', responder: 'linux-1', steps: [] },
+      { name: 'e', side: 'hello', accept: 'routed-accept', steps: [] },
+      { name: 'f', side: 'requests', accept: 'routed-accept', steps: [] },
+      { name: 'j', side: 'responses', roster: 'roster-3', steps: [] },
+      { name: 'k', side: 'hello', service: 'gateway', steps: [] },
+      { name: 'l', side: 'hello', service: 1, steps: [] },
+      { name: 'm', side: 'finish', accept: ['routed-accept'], steps: [] },
+    ];
+    for (const vectorCase of refused) {
+      expect(() => checkedService(vectorCase), vectorCase.name).toThrow(Error);
+    }
+    expect(checkedService({ name: 'g', side: 'requests', steps: [] })).toBe('coordinator');
+    expect(checkedService({ name: 'n', side: 'requests', service: null, steps: [] })).toBe(
+      'coordinator',
+    );
+    expect(
+      checkedService({
+        name: 'h',
+        side: 'hello',
+        responder: 'linux-1',
+        service: 'model',
+        steps: [],
+      }),
+    ).toBe('model');
+    expect(
+      checkedService({
+        name: 'i',
+        side: 'finish',
+        accept: 'routed-accept',
+        service: 'model',
+        steps: [],
+      }),
+    ).toBe('model');
   });
 
   it('reached every outcome of an open session', () => {
